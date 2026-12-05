@@ -228,7 +228,7 @@ final class AudioRack {
         currentDevice = AudioRack.defaultOutputDevice()
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
                                                object: engine, queue: .main) { [weak self] _ in
-            self?.rewire()
+            self?.scheduleSettle(fullReset: false)
         }
         setupMIDI()
         followSystemOutput()
@@ -284,7 +284,7 @@ final class AudioRack {
     /// Each active effect is a parallel stage (MIX = wet/dry balance):
     ///   prev ─┬─ effect ── wetGain ─┐
     ///         └─ dryDelay ─ dryGain ─┴─ sum ─ next
-    func rewire(notify: Bool = true) {
+    func rewire(notify: Bool = true, fullReset: Bool = false) {
         engine.stop()
         let all: [AVAudioNode] = (instrument.map { [$0.unit] } ?? []) + effects.map { $0.unit }
         for node in all { engine.disconnectNodeOutput(node) }
@@ -299,7 +299,8 @@ final class AudioRack {
         // Output on a device at another rate (M4 48 kHz → MacBook speakers 44.1 kHz): the plugins
         // are still prepared for the old rate and refuse the new format, so the engine stays silent.
         // Release their render resources so they are prepared again at the new rate.
-        if renderRate > 0 && fmt.sampleRate != renderRate {
+        if fullReset || (renderRate > 0 && fmt.sampleRate != renderRate) {
+            NSLog("AURack: plugins prepared again (\(renderRate) → \(fmt.sampleRate) Hz\(fullReset ? ", full reset" : ""))")
             for node in all + [makeupNode, limiter] { node.auAudioUnit.deallocateRenderResources() }
             engine.reset()
         }
@@ -360,8 +361,55 @@ final class AudioRack {
         }
         refreshMIDITarget()
         // Pedals and wheels still where the player left them (a restart can reset the plugin).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.replayControllers() }
+        // Sent twice: a device that takes a while to start (USB interface) can still reset the
+        // plugin after the first one. Sending a pedal position twice is harmless.
+        for delay in [0.15, 0.6, 1.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.replayControllers() }
+        }
         if notify { onChange?() }
+    }
+
+    // MARK: Output switch, debounced
+
+    /// A device switch fires several events within a few hundred ms (system default-device listener,
+    /// one or more AVAudioEngineConfigurationChange). Restarting on each one raced with the device
+    /// still coming up: silence on the new device, pedal lost. All of them now lead to ONE restart,
+    /// 250 ms after the last event, then a check that the output really renders.
+    private var settleWork: DispatchWorkItem?
+    private var settleNeedsReset = false
+
+    private func scheduleSettle(fullReset: Bool) {
+        settleNeedsReset = settleNeedsReset || fullReset
+        settleWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let reset = self.settleNeedsReset
+            self.settleNeedsReset = false
+            self.settleWork = nil
+            self.rewire(fullReset: reset)
+            self.checkRendering(attempt: 1)
+        }
+        settleWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+    }
+
+    /// The output node's clock must move. If it does not (engine stopped, or started on a device
+    /// that is not running yet), restart from scratch — at most twice.
+    private func checkRendering(attempt: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.settleWork == nil else { return }      // a newer switch takes over
+            let t1 = self.engine.outputNode.lastRenderTime.flatMap { $0.isSampleTimeValid ? $0.sampleTime : nil }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self, self.settleWork == nil else { return }
+                let t2 = self.engine.outputNode.lastRenderTime.flatMap { $0.isSampleTimeValid ? $0.sampleTime : nil }
+                let rendering = self.engine.isRunning && t1 != nil && t2 != nil && t2! > t1!
+                if rendering { return }
+                NSLog("AURack: output not rendering after a device change (attempt \(attempt)) — restarting")
+                guard attempt < 3 else { return }
+                self.rewire(fullReset: true)
+                self.checkRendering(attempt: attempt + 1)
+            }
+        }
     }
 
     /// Most plugins come up allowed to render at most 512 frames per call: with a 1024-sample
@@ -464,11 +512,24 @@ final class AudioRack {
         }
     }
 
+    /// Plugins taken out of the rack are released 2 s later, not on the spot. Some plugins (Arturia
+    /// Piano V2, seen crashing) still have their editor view alive in an autorelease pool when the unit
+    /// goes: disposing the unit first makes the view's teardown call into freed plugin code.
+    private var retired: [AVAudioUnit] = []
+    private func retire(_ unit: AVAudioUnit) {
+        retired.append(unit)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.retired.removeAll { $0 === unit }
+        }
+    }
+
     func setInstrument(_ unit: AVAudioUnit?) throws {
         if let unit { try checkStereo(unit, needsInput: false) }
-        allNotesOff()
+        // Changing the instrument keeps what the ARP holds (latched chord, held keys): the arpeggio
+        // carries on on the new instrument, on the same grid as the drums. Removing it clears the ARP.
+        allNotesOff(keepArp: unit != nil)
         engine.stop()
-        if let old = instrument { engine.detach(old.unit) }
+        if let old = instrument { engine.detach(old.unit); retire(old.unit) }
         instrument = unit.map { Slot(unit: $0) }
         if let unit { engine.attach(unit) }
         rewire()
@@ -490,7 +551,7 @@ final class AudioRack {
     func removeEffect(at index: Int) {
         guard effects.indices.contains(index) else { return }
         engine.stop()
-        engine.detach(effects[index].unit)
+        engine.detach(effects[index].unit); retire(effects[index].unit)
         effects.remove(at: index)
         rewire()
     }
@@ -513,8 +574,8 @@ final class AudioRack {
     func clearAll() {
         allNotesOff()
         engine.stop()
-        if let i = instrument { engine.detach(i.unit) }
-        for e in effects { engine.detach(e.unit) }
+        if let i = instrument { engine.detach(i.unit); retire(i.unit) }
+        for e in effects { engine.detach(e.unit); retire(e.unit) }
         instrument = nil
         effects = []
         makeupDB = 0
@@ -652,7 +713,8 @@ final class AudioRack {
         if !keepArp { arp.reset() }
         for ch: UInt8 in 0..<16 {
             sendMIDI(0xB0 | ch, 123, 0)   // All Notes Off
-            sendMIDI(0xB0 | ch, 64, 0)    // Sustain off
+            // Sustain off — except on an output switch (keepArp): a pedal still held must stay held.
+            if !keepArp { sendMIDI(0xB0 | ch, 64, 0) }
         }
     }
 
@@ -842,8 +904,37 @@ final class AudioRack {
         let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                       &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
         if st == noErr { currentDevice = id }
+        keepRackRate()
         applySavedBufferSize()
-        rewire()
+        scheduleSettle(fullReset: false)     // one clean restart once the device has settled
+    }
+
+    /// Keep the rack's sample rate when the output changes (as a DAW keeps its project rate):
+    /// if the new device runs at another rate but can run at the rack's, it is set to the rack's.
+    /// Otherwise every plugin would have to be prepared again at the new rate — seconds of silence
+    /// with heavy synths (wavetables reloaded) and a held sustain pedal lost in the reset.
+    private func keepRackRate() {
+        guard renderRate > 0 else { return }
+        let dev = AudioRack.realOutputDevice(currentDevice)
+        let now = AudioRack.nominalSampleRate(dev)
+        guard now > 0, now != renderRate, AudioRack.supports(dev, rate: renderRate) else { return }
+        var r = Float64(renderRate)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        let st = AudioObjectSetPropertyData(dev, &addr, 0, nil, UInt32(MemoryLayout<Float64>.size), &r)
+        NSLog("AURack: output device rate \(now) → \(renderRate) Hz (keep the rack's rate): \(st == noErr ? "ok" : "refused \(st)")")
+    }
+
+    static func supports(_ dev: AudioDeviceID, rate: Double) -> Bool {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyAvailableNominalSampleRates,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(dev, &addr, 0, nil, &size) == noErr, size > 0 else { return false }
+        var ranges = [AudioValueRange](repeating: AudioValueRange(), count: Int(size) / MemoryLayout<AudioValueRange>.size)
+        guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &ranges) == noErr else { return false }
+        return ranges.contains { rate >= $0.mMinimum - 0.5 && rate <= $0.mMaximum + 0.5 }
     }
 
     /// Output chosen in AU Rack's menu: AU Rack always plays on the Mac's output, so the choice
@@ -987,8 +1078,8 @@ final class AudioRack {
             self.allNotesOff()
             self.engine.stop()
             if let b = session.buffer, b > 0, b != self.bufferSize() { self.writeBufferSize(b) }
-            if let i = self.instrument { self.engine.detach(i.unit) }
-            for e in self.effects { self.engine.detach(e.unit) }
+            if let i = self.instrument { self.engine.detach(i.unit); self.retire(i.unit) }
+            for e in self.effects { self.engine.detach(e.unit); self.retire(e.unit) }
             self.instrument = nil
             self.effects = []
 

@@ -541,6 +541,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         closeEditor(for: s)
         try? rack.setInstrument(nil)
         registerInstrumentUndo(previous: previous)
+        // No instrument, no groove: the drums are muted with it (IN off, pattern and grid kept).
+        // Same undo step as the removal (registered in the same event), so ⌘Z brings both back.
+        var d = rack.drums.settings
+        if d.enabled && d.muted != true { d.muted = true; applyDrums(d) }
         setStatus(L("Instrument removed."))
     }
 

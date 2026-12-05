@@ -18,15 +18,22 @@ for A in $ARCHS; do
   # From 12.3 the OS already has that runtime, so the compatibility library is switched off.
   if [[ "$A" == "x86_64" ]]; then MIN=12.3; EXTRA=(-runtime-compatibility-version none); else MIN=12.0; EXTRA=(); fi
   echo "  · $A (macOS $MIN+)"
-  swiftc -O -swift-version 5 \
+  if swiftc -O -swift-version 5 \
     -target "$A-apple-macos$MIN" ${EXTRA[@]+"${EXTRA[@]}"} \
     Sources/*.swift \
     -o "$TMP/AURack-$A" \
     -framework AppKit -framework AVFoundation -framework AudioToolbox \
     -framework CoreAudio -framework CoreAudioKit -framework CoreMIDI \
-    -framework UniformTypeIdentifiers
-  SLICES+=("$TMP/AURack-$A")
+    -framework UniformTypeIdentifiers; then
+    SLICES+=("$TMP/AURack-$A")
+  elif [[ "$A" == "x86_64" && "${ARCHS_STRICT:-0}" != "1" ]]; then
+    # Apple keeps removing Intel support from its tools: never let the Intel slice block the build.
+    echo "  ⚠︎ Intel (x86_64) slice failed — building for Apple Silicon only (ARCHS_STRICT=1 to stop here)."
+  else
+    exit 1
+  fi
 done
+[[ ${#SLICES[@]} -gt 0 ]] || { echo "No architecture built."; exit 1; }
 lipo -create "${SLICES[@]}" -output "$APP/Contents/MacOS/AURack"
 rm -rf "$TMP"
 echo "  → $(lipo -archs "$APP/Contents/MacOS/AURack")"

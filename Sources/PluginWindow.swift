@@ -247,7 +247,13 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if let o = frameObserver { NotificationCenter.default.removeObserver(o) }
+        frameObserver = nil
         saveScale()
+        // Take the plugin's view out now, while the plugin is still alive: left in the window it
+        // would be freed later, possibly after the plugin itself (crash inside the plugin's code).
+        for v in container.subviews { v.removeFromSuperview() }
+        window?.contentView = nil
+        viewController = nil
         onClose?()
     }
 }

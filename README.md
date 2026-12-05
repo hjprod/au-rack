@@ -13,7 +13,7 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 - **Drums.** A small built-in kick / hat / clap groove (4 patterns) on the arpeggiator's tempo, to play trance gates against.
 - **MIX knob per effect.** 100 % = series; lower values run the effect in parallel with the dry signal (parallel compression, saturation…), with automatic latency compensation.
 - **Plugin windows.** Plugins open in their own UI (AUv3, then AUv2 Cocoa, then the generic Apple view). The windows can be resized with the aspect ratio locked, from 50 % to 300 %, and the zoom is remembered per plugin.
-- **Logic-style picker.** It has a search field with instant filtering, arrow-key navigation and Return to load.
+- **Fast plugin picker.** It has a search field with instant filtering, arrow-key navigation and Return to load.
 - **Emulation search.** Find plugins by the gear they emulate ("virus" → OsTIrus, "303" → Phoscyon).
 - **Semantic search.** Type `phaser`, `reverb`, `tape` or `vocal` to find every matching plugin, even when its name says nothing. It relies on:
   - 52 categories with French and English synonyms;
@@ -37,7 +37,7 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 
 ## Requirements
 
-- macOS 12 or later, on Apple Silicon or Intel.
+- macOS 12 or later on Apple Silicon, macOS 12.3 or later on Intel (universal binary).
 - Command Line Tools (`xcode-select --install`). Xcode itself is not required.
 
 ## Build & install
@@ -63,7 +63,7 @@ Or, in Terminal: `xattr -dr com.apple.quarantine "/Applications/AU Rack.app"`
 ## Limitations
 
 - There is one instrument per rack and a single chain: no sends, buses or split routing (per-effect MIX covers parallel processing).
-- Apple's built-in Logic Pro plugins are not exposed to other hosts by macOS, so they cannot be loaded.
+- Plugins built into a DAW (Logic Pro's, Ableton Live's, Bitwig's…) only exist inside that DAW, so AU Rack cannot load them. It loads the Audio Units installed on the Mac.
 - Every effect runs in stereo.
 
 ---

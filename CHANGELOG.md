@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2 — 2026-12-05
+- **Fixed: switching the audio output while playing could leave the new device silent and drop a held sustain pedal** (e.g. MacBook speakers → MOTU M4 with a latched arpeggio and the pedal down). A switch fires several system events in a row; AU Rack restarted on each one while the device was still coming up. It now waits for the switch to settle (250 ms) and does one clean restart, checks that the output clock is really running (and restarts again if not), and no longer sends "sustain off" on an output switch. Held pedals and wheels are sent again 150 ms, 600 ms and 1.5 s after the restart.
+- **Fixed: changing the instrument stopped a latched arpeggio** while the drums kept playing. The latched chord (and a held sustain pedal) now carries over to the new instrument, on the same grid. Removing the instrument clears the ARP and now also mutes the DRUMS (IN off, pattern kept); ⌘Z brings back the instrument and the drums together.
+- **Fixed: crash when changing the instrument** (seen with Arturia Piano V2, on the second change). The plugin was released while its editor view was still alive; the view is now taken out of the window when the editor closes, and plugins leaving the rack are released 2 s later.
+- `build.sh`: if the Intel slice no longer compiles (Apple is removing Intel support from its tools), the build carries on for Apple Silicon only, with a warning. `ARCHS_STRICT=1` makes it stop instead.
+- **The rack keeps its sample rate when the output changes**, as a DAW keeps its project rate: if the new device runs at another rate (e.g. M4 at 48 kHz, MacBook speakers at 44.1 kHz) but supports the rack's, it is switched to the rack's rate. Plugins no longer have to be prepared again — no more seconds of silence with heavy synths, and the sound state (held pedal included) carries over.
+
 ## 1.2.1 — 2026-12-05
 - **Universal binary**: AU Rack now runs natively on Intel Macs as well as Apple Silicon (1.2.0 was built for Apple Silicon only). `build.sh` compiles both slices and joins them with `lipo`; `ARCHS="arm64" ./build.sh` builds a single slice. The Intel slice needs macOS 12.3 or later.
 
