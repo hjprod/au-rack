@@ -1,0 +1,1043 @@
+import AVFoundation
+import os
+import AudioToolbox
+import CoreAudio
+import CoreMIDI
+
+// MARK: - Slot
+
+final class Slot {
+    let unit: AVAudioUnit
+    let component: AudioComponentDescription
+    /// Host-side bypass: the effect is routed around in the audio graph (works with any plugin).
+    var bypassed = false
+
+    /// Host-side dry/wet: 1 = series (as before), < 1 = parallel (dry signal blended in).
+    var mix: Float = 1
+    var isParallel: Bool { mix < 0.995 }
+    // Parallel path: input → [effect → wetGain] + [dryDelay → dryGain] → sum
+    let wetGain = AVAudioMixerNode()
+    let dryGain = AVAudioMixerNode()
+    let sum = AVAudioMixerNode()
+    let dryDelay = AVAudioUnitDelay()
+    var latencyObserver: NSKeyValueObservation?
+
+    /// Plugin latency (s) applied to the dry path so both paths stay aligned (no comb filtering).
+    var latency: TimeInterval { max(0, unit.auAudioUnit.latency) }
+
+    /// Target gains: bypassed = dry only (the dry path already carries the latency compensation,
+    /// so bypassing never shifts the timing).
+    private var targetWet: Float { bypassed ? 0 : mix }
+    private var targetDry: Float { bypassed ? 1 : 1 - mix }
+
+    func applyMix() {
+        wetGain.outputVolume = targetWet
+        dryGain.outputVolume = targetDry
+    }
+
+    /// Short crossfade (~30 ms) to the target gains: no click when bypassing.
+    func rampMix() {
+        let w0 = wetGain.outputVolume, d0 = dryGain.outputVolume
+        let w1 = targetWet, d1 = targetDry
+        let steps = 8
+        for i in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(4 * i)) { [weak self] in
+                guard let self else { return }
+                let t = Float(i) / Float(steps)
+                self.wetGain.outputVolume = w0 + (w1 - w0) * t
+                self.dryGain.outputVolume = d0 + (d1 - d0) * t
+            }
+        }
+    }
+
+    init(unit: AVAudioUnit) {
+        self.unit = unit
+        self.component = unit.audioComponentDescription
+    }
+    var name: String { unit.name }
+    var manufacturer: String { unit.manufacturerName }
+
+    /// Matching AU component (used for categories)
+    lazy var auComponent: AVAudioUnitComponent? = {
+        var d = component
+        d.componentFlags = 0
+        d.componentFlagsMask = 0
+        return AVAudioUnitComponentManager.shared().components(matching: d).first
+    }()
+
+    lazy var categoryIDs: Set<String> = auComponent.map { PluginCategories.categories(for: $0) } ?? []
+}
+
+enum RackError: LocalizedError {
+    case instantiate(String)
+    case format(String)
+    var errorDescription: String? {
+        switch self {
+        case .instantiate(let n): return LF("Unable to load “%@”.", n)
+        case .format(let n): return LF("“%@” does not accept stereo (mono-only or multi-bus plugins are not supported).", n)
+        }
+    }
+}
+
+struct OutputDevice { let id: AudioDeviceID; let name: String }
+
+// MARK: - Session
+
+struct SavedUnit: Codable {
+    var type: UInt32
+    var subType: UInt32
+    var manufacturer: UInt32
+    var name: String
+    var state: Data?
+    var bypassed: Bool
+    var mix: Float? = nil      // optional: sessions saved before 1.1 load as 100 % (series)
+
+    var description: AudioComponentDescription {
+        AudioComponentDescription(componentType: type, componentSubType: subType,
+                                  componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0)
+    }
+}
+
+struct RackSession: Codable {
+    var instrument: SavedUnit?
+    var effects: [SavedUnit]
+    var volume: Float
+    var arp: Arpeggiator.Settings? = nil   // optional: sessions saved before 1.2
+    var drums: DrumMachine.Settings? = nil
+    var makeup: Float? = nil               // make-up gain at the end of the chain, dB
+    var buffer: UInt32? = nil              // buffer size (samples) the session was played with
+}
+
+// MARK: - DSP load
+
+/// Audio load = time spent rendering a buffer / duration of that buffer (what "CPU" means for
+/// dropouts: above ~90 % the next buffer may come too late). Measured around the output unit's render.
+final class LoadMeter {
+    var sampleRate = 48000.0
+    private var started: UInt64 = 0
+    private var peak = 0.0
+    private let lock: UnsafeMutablePointer<os_unfair_lock> = {
+        let p = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+        p.initialize(to: os_unfair_lock())
+        return p
+    }()
+    private static let timebase: Double = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return Double(tb.numer) / Double(tb.denom) / 1e9
+    }()
+
+    func pre() { started = mach_absolute_time() }
+    func post(frames: UInt32) {
+        guard started != 0, frames > 0 else { return }
+        let dt = Double(mach_absolute_time() - started) * LoadMeter.timebase
+        let load = dt / (Double(frames) / sampleRate)
+        if os_unfair_lock_trylock(lock) { peak = max(peak, load); os_unfair_lock_unlock(lock) }
+    }
+    /// Highest load since the previous call (0…1+), then reset.
+    func read() -> Double {
+        os_unfair_lock_lock(lock); defer { os_unfair_lock_unlock(lock) }
+        let v = peak; peak = 0; return v
+    }
+}
+
+// MARK: - AudioRack
+
+final class AudioRack {
+    static let shared = AudioRack()
+
+    /// Arpeggiator / trance gate between the MIDI input and the instrument.
+    let arp = Arpeggiator()
+    /// Built-in kick / hat / clap on the arpeggiator's tempo and bar grid (straight to the master).
+    lazy var drums = DrumMachine(arp: arp)
+    private var drumNode: AVAudioSourceNode?
+    let loadMeter = LoadMeter()
+    private var loadMeterInstalled = false
+    private var arpObserverToken: Int?
+    private weak var arpObservedAU: AUAudioUnit?
+
+    let engine = AVAudioEngine()
+    private(set) var instrument: Slot?
+    private(set) var effects: [Slot] = []
+    private(set) var currentDevice: AudioDeviceID = 0
+
+    var onChange: (() -> Void)?
+    var onMIDIActivity: (() -> Void)?
+
+    private let midiLock = NSLock()
+
+    /// Last value of each controller received from the keyboard (key = channel << 8 | CC number)
+    /// and last pitch bend per channel. Replayed to the instrument after every engine restart
+    /// (buffer size, output device, sample rate…), which some plugins answer with a reset: a sustain
+    /// pedal still held, the mod wheel or the expression pedal would otherwise be lost. Guarded by midiLock.
+    private var ccState: [UInt16: UInt8] = [:]
+    private var bendState: [UInt8: (UInt8, UInt8)] = [:]
+    /// Controllers that hold a position. Left out: bank select (0, 32), data entry and RPN/NRPN
+    /// (6, 38, 96–101: replaying them alone would write a wrong parameter) and channel mode (120–127).
+    private static let replayedCCs: Set<UInt8> = Set((1...119).map { UInt8($0) }).subtracting([32, 6, 38, 96, 97, 98, 99, 100, 101])
+
+    private func recordController(_ status: UInt8, _ d1: UInt8, _ d2: UInt8) {
+        let ch = status & 0x0F
+        switch status & 0xF0 {
+        case 0xB0:
+            if d1 == 121 {                                   // Reset All Controllers
+                ccState = ccState.filter { UInt8($0.key >> 8) != ch }
+                bendState[ch] = nil
+            } else if AudioRack.replayedCCs.contains(d1) {
+                ccState[UInt16(ch) << 8 | UInt16(d1)] = d2
+            }
+        case 0xE0:
+            bendState[ch] = (d1, d2)
+        default: break
+        }
+    }
+
+    /// Sends the controllers' current positions to the instrument again (see ccState).
+    private func replayControllers() {
+        midiLock.lock()
+        let ccs = ccState, bends = bendState
+        midiLock.unlock()
+        for (key, v) in ccs.sorted(by: { $0.key < $1.key }) {
+            deliverMIDI(0xB0 | UInt8(key >> 8), UInt8(key & 0x7F), v)
+        }
+        for (ch, b) in bends { deliverMIDI(0xE0 | ch, b.0, b.1) }
+    }
+    private var midiBlock: AUScheduleMIDIEventBlock?
+    private var midiInstrument: AVAudioUnitMIDIInstrument?
+    private var midiClient = MIDIClientRef()
+    private var midiPort = MIDIPortRef()
+    private var connectedSources: [MIDIEndpointRef] = []
+    /// MIDI sources disabled by the user (by name), and channel filter (0 = omni, 1…16).
+    private(set) var disabledSourceNames: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "midi.disabledSources") ?? [])
+    private var channelFilter: Int = UserDefaults.standard.integer(forKey: "midi.channel")
+    private static let immediate = AUEventSampleTime(bitPattern: 0xFFFF_FFFF_0000_0000)
+
+    // Meters (peaks since last read) and active notes (mini keyboard)
+    private let meterLock = NSLock()
+    private var peakL: Float = 0
+    private var peakR: Float = 0
+    private var notesOn = [Bool](repeating: false, count: 128)
+    private var lastMIDITime: TimeInterval = 0
+
+    private init() {
+        _ = engine.mainMixerNode
+        engine.mainMixerNode.outputVolume = 0.8
+        engine.attach(makeupNode)
+        engine.attach(limiter)
+        currentDevice = AudioRack.defaultOutputDevice()
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+                                               object: engine, queue: .main) { [weak self] _ in
+            self?.rewire()
+        }
+        setupMIDI()
+        followSystemOutput()
+        applySavedBufferSize()
+        rewire()
+    }
+
+    /// Rate of the device the sound goes to. Read from the device itself: right after a device
+    /// switch the output node can still report the previous device's rate (48 k → 44.1 k).
+    var sampleRate: Double {
+        let dev = AudioRack.nominalSampleRate(AudioRack.realOutputDevice(currentDevice))
+        if dev > 0 { return dev }
+        let sr = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        return sr > 0 ? sr : 48000
+    }
+
+    static func nominalSampleRate(_ id: AudioDeviceID) -> Double {
+        var rate = Float64(0)
+        var size = UInt32(MemoryLayout<Float64>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        guard id != 0, AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &rate) == noErr else { return 0 }
+        return rate
+    }
+
+    /// Rate the graph (plugins included) was last prepared at.
+    private var renderRate: Double = 0
+
+    var stereoFormat: AVAudioFormat {
+        AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+    }
+
+    // MARK: Graph
+
+    /// Helper nodes of parallel effects currently attached to the engine.
+    private var helperNodes: [AVAudioNode] = []
+    /// Tempo / beat position / transport for the plugins (their own arps and synced delays).
+    let hostClock = HostClock()
+
+    /// Make-up gain at the end of the chain (after the last effect, before the drums are mixed in),
+    /// −12…+24 dB — for plugin chains that come out low (as a +12 dB gain plug-in in Logic) or too hot.
+    let makeupNode = AVAudioUnitEQ(numberOfBands: 0)
+    var makeupDB: Float = 0 { didSet { makeupNode.globalGain = min(max(makeupDB, -12), 24) } }
+
+    /// Safety limiter at the very end (after master volume and drums): Apple's peak limiter,
+    /// output never above 0 dBFS. Transparent as long as nothing goes over.
+    let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
+        componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
+
+    /// Instrument -> FX1 -> FX2 -> ... -> mainMixer -> output.
+    /// Each active effect is a parallel stage (MIX = wet/dry balance):
+    ///   prev ─┬─ effect ── wetGain ─┐
+    ///         └─ dryDelay ─ dryGain ─┴─ sum ─ next
+    func rewire(notify: Bool = true) {
+        engine.stop()
+        let all: [AVAudioNode] = (instrument.map { [$0.unit] } ?? []) + effects.map { $0.unit }
+        for node in all { engine.disconnectNodeOutput(node) }
+        for n in helperNodes { engine.detach(n) }
+        helperNodes = []
+        for e in effects { e.unit.auAudioUnit.shouldBypassEffect = false; e.latencyObserver = nil }
+        for node in all + [makeupNode, limiter] { ensureMaxFrames(node.auAudioUnit) }
+        for node in all { hostClock.attach(to: node.auAudioUnit) }
+        engine.disconnectNodeInput(engine.mainMixerNode)
+        engine.disconnectNodeOutput(makeupNode)
+        let fmt = stereoFormat
+        // Output on a device at another rate (M4 48 kHz → MacBook speakers 44.1 kHz): the plugins
+        // are still prepared for the old rate and refuse the new format, so the engine stays silent.
+        // Release their render resources so they are prepared again at the new rate.
+        if renderRate > 0 && fmt.sampleRate != renderRate {
+            for node in all + [makeupNode, limiter] { node.auAudioUnit.deallocateRenderResources() }
+            engine.reset()
+        }
+        renderRate = fmt.sampleRate
+
+        // Each stage: where the previous signal must go, and the node it leaves from.
+        var stages: [(inputs: [AVAudioConnectionPoint], output: AVAudioNode)] = []
+        if let i = instrument { stages.append((inputs: [], output: i.unit)) }
+        // Bypassed effects stay in the chain; their wet gain is 0 (see Slot.applyMix).
+        for e in effects {
+            // Bypassed effects stay in the graph (dry gain 1, wet gain 0): toggling IN is instant.
+            // Always built as a parallel stage: moving MIX only changes two gains, never the graph
+            // (no dropout, no engine restart). At 100 % the dry gain is 0 → identical to series.
+            for n in [e.wetGain, e.dryGain, e.sum, e.dryDelay] as [AVAudioNode] { engine.attach(n) }
+            helperNodes += [e.wetGain, e.dryGain, e.sum, e.dryDelay]
+            configureDelay(e)
+            e.applyMix()
+            engine.connect(e.unit, to: e.wetGain, format: fmt)
+            engine.connect(e.dryDelay, to: e.dryGain, format: fmt)
+            engine.connect(e.wetGain, to: e.sum, fromBus: 0, toBus: 0, format: fmt)
+            engine.connect(e.dryGain, to: e.sum, fromBus: 0, toBus: 1, format: fmt)
+            stages.append((inputs: [AVAudioConnectionPoint(node: e.unit, bus: 0),
+                                    AVAudioConnectionPoint(node: e.dryDelay, bus: 0)], output: e.sum))
+            // The plugin may change its latency (oversampling, lookahead…): follow it.
+            e.latencyObserver = e.unit.auAudioUnit.observe(\.latency) { [weak self, weak e] _, _ in
+                DispatchQueue.main.async { if let self, let e { self.configureDelay(e) } }
+            }
+        }
+        for (a, b) in zip(stages, stages.dropFirst()) {
+            engine.connect(a.output, to: b.inputs, fromBus: 0, format: fmt)
+        }
+        if let last = stages.last {
+            // chain → make-up gain → mixer (bus 0); drums join on bus 1, after the make-up gain
+            engine.connect(last.output, to: makeupNode, fromBus: 0, toBus: 0, format: fmt)
+            engine.connect(makeupNode, to: engine.mainMixerNode, fromBus: 0, toBus: 0, format: fmt)
+        }
+        // mixer (master volume) → limiter (0 dBFS) → output
+        engine.connect(engine.mainMixerNode, to: limiter, format: fmt)
+        engine.connect(limiter, to: engine.outputNode, format: fmt)
+        let dn = drums.node(format: fmt)
+        if dn !== drumNode {
+            if let old = drumNode { engine.detach(old) }
+            engine.attach(dn)
+            drumNode = dn
+        }
+        engine.connect(dn, to: engine.mainMixerNode, fromBus: 0, toBus: 1, format: fmt)
+        installMeterTap()
+        installLoadMeter()
+        engine.prepare()
+        do { try engine.start() } catch {
+            // Second chance: release every unit's render resources and prepare again from scratch
+            // (a format left over from the previous device is the usual cause).
+            NSLog("AURack: engine start failed: \(error) — retrying with fresh render resources")
+            for node in all + [makeupNode, limiter] { node.auAudioUnit.deallocateRenderResources() }
+            engine.reset()
+            engine.prepare()
+            do { try engine.start() } catch { NSLog("AURack: engine start failed again: \(error)") }
+        }
+        refreshMIDITarget()
+        // Pedals and wheels still where the player left them (a restart can reset the plugin).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.replayControllers() }
+        if notify { onChange?() }
+    }
+
+    /// Most plugins come up allowed to render at most 512 frames per call: with a 1024-sample
+    /// device buffer they refuse to render (kAudioUnitErr_TooManyFramesToProcess) → silence.
+    /// Raised to 4096 (max buffer offered: 1024, plus margin for sample-rate conversion).
+    private func ensureMaxFrames(_ au: AUAudioUnit) {
+        let need: AUAudioFrameCount = 4096
+        guard au.maximumFramesToRender < need else { return }
+        let allocated = au.renderResourcesAllocated
+        if allocated { au.deallocateRenderResources() }
+        au.maximumFramesToRender = need
+        if allocated { try? au.allocateRenderResources() }
+    }
+
+    /// Pure delay on the dry path = plugin latency (no feedback, no filtering).
+    private func configureDelay(_ e: Slot) {
+        e.dryDelay.delayTime = min(2, e.latency)
+        e.dryDelay.feedback = 0
+        e.dryDelay.wetDryMix = 100
+        e.dryDelay.lowPassCutoff = Float(sampleRate / 2)
+    }
+
+    /// MIX knob (0…1): only the wet/dry gains move — instant, glitch-free.
+    func setMix(_ value: Float, at index: Int) {
+        guard effects.indices.contains(index) else { return }
+        effects[index].mix = min(max(value, 0), 1)
+        effects[index].applyMix()     // (bypassed: stays dry-only until IN is switched back on)
+    }
+
+    /// Times every render of the output unit (pre → post) for the DSP load display.
+    private func installLoadMeter() {
+        loadMeter.sampleRate = sampleRate
+        guard !loadMeterInstalled, let au = engine.outputNode.audioUnit else { return }
+        let cb: AURenderCallback = { refCon, flags, _, bus, frames, _ in
+            guard bus == 0 else { return noErr }
+            let m = Unmanaged<LoadMeter>.fromOpaque(refCon).takeUnretainedValue()
+            if flags.pointee.contains(.unitRenderAction_PreRender) { m.pre() }
+            else if flags.pointee.contains(.unitRenderAction_PostRender) { m.post(frames: frames) }
+            return noErr
+        }
+        if AudioUnitAddRenderNotify(au, cb, Unmanaged.passUnretained(loadMeter).toOpaque()) == noErr {
+            loadMeterInstalled = true
+        }
+    }
+
+    private func installMeterTap() {
+        let mixer = engine.mainMixerNode
+        mixer.removeTap(onBus: 0)
+        mixer.installTap(onBus: 0, bufferSize: 512, format: nil) { [weak self] buffer, _ in
+            guard let self, let data = buffer.floatChannelData else { return }
+            let n = Int(buffer.frameLength)
+            let channels = Int(buffer.format.channelCount)
+            var l: Float = 0
+            var r: Float = 0
+            for i in 0..<n { l = max(l, abs(data[0][i])) }
+            if channels > 1 { for i in 0..<n { r = max(r, abs(data[1][i])) } } else { r = l }
+            self.meterLock.lock()
+            self.peakL = max(self.peakL, l)
+            self.peakR = max(self.peakR, r)
+            self.meterLock.unlock()
+        }
+    }
+
+    /// L/R peaks since the previous call (0…1+), then reset.
+    func readPeaks() -> (Float, Float) {
+        meterLock.lock()
+        let v = (peakL, peakR)
+        peakL = 0
+        peakR = 0
+        meterLock.unlock()
+        return v
+    }
+
+    func activeNotes() -> [Bool] {
+        midiLock.lock()
+        var n = notesOn
+        midiLock.unlock()
+        if arp.isOn {
+            let a = arp.soundingNotes
+            for i in 0..<128 where a[i] { n[i] = true }
+        }
+        return n
+    }
+
+    /// True if MIDI arrived less than `window` seconds ago.
+    func midiRecentlyActive(within window: TimeInterval = 0.12) -> Bool {
+        midiLock.lock()
+        let t = lastMIDITime
+        midiLock.unlock()
+        return Date.timeIntervalSinceReferenceDate - t < window
+    }
+
+    func load(_ desc: AudioComponentDescription, name: String,
+              completion: @escaping (Result<AVAudioUnit, Error>) -> Void) {
+        AVAudioUnit.instantiate(with: desc, options: []) { unit, error in
+            DispatchQueue.main.async {
+                if let unit { completion(.success(unit)) }
+                else { completion(.failure(error ?? RackError.instantiate(name))) }
+            }
+        }
+    }
+
+    func setInstrument(_ unit: AVAudioUnit?) throws {
+        if let unit { try checkStereo(unit, needsInput: false) }
+        allNotesOff()
+        engine.stop()
+        if let old = instrument { engine.detach(old.unit) }
+        instrument = unit.map { Slot(unit: $0) }
+        if let unit { engine.attach(unit) }
+        rewire()
+    }
+
+    @discardableResult
+    func addEffect(_ unit: AVAudioUnit, bypassed: Bool = false, mix: Float = 1, at index: Int? = nil) throws -> Slot {
+        try checkStereo(unit, needsInput: true)
+        engine.stop()
+        engine.attach(unit)
+        let slot = Slot(unit: unit)
+        slot.bypassed = bypassed
+        slot.mix = mix
+        if let index, index >= 0, index <= effects.count { effects.insert(slot, at: index) } else { effects.append(slot) }
+        rewire()
+        return slot
+    }
+
+    func removeEffect(at index: Int) {
+        guard effects.indices.contains(index) else { return }
+        engine.stop()
+        engine.detach(effects[index].unit)
+        effects.remove(at: index)
+        rewire()
+    }
+
+    func moveEffect(from: Int, to: Int) {
+        guard effects.indices.contains(from), to >= 0, to < effects.count, from != to else { return }
+        let s = effects.remove(at: from)
+        effects.insert(s, at: to)
+        rewire()
+    }
+
+    func setBypass(_ on: Bool, at index: Int) {
+        guard effects.indices.contains(index) else { return }
+        guard effects[index].bypassed != on else { return }
+        effects[index].bypassed = on
+        effects[index].rampMix()      // instant, no graph rebuild (used to restart the engine)
+        onChange?()
+    }
+
+    func clearAll() {
+        allNotesOff()
+        engine.stop()
+        if let i = instrument { engine.detach(i.unit) }
+        for e in effects { engine.detach(e.unit) }
+        instrument = nil
+        effects = []
+        makeupDB = 0
+        rewire()
+    }
+
+    private func checkStereo(_ unit: AVAudioUnit, needsInput: Bool) throws {
+        let fmt = stereoFormat
+        let au = unit.auAudioUnit
+        do {
+            if needsInput {
+                guard au.inputBusses.count > 0 else { throw RackError.format(unit.name) }
+                try au.inputBusses[0].setFormat(fmt)
+            }
+            guard au.outputBusses.count > 0 else { throw RackError.format(unit.name) }
+            try au.outputBusses[0].setFormat(fmt)
+        } catch let e as RackError {
+            throw e
+        } catch {
+            throw RackError.format(unit.name)
+        }
+    }
+
+    // MARK: Components
+
+    static func components(_ types: [OSType]) -> [AVAudioUnitComponent] {
+        let mgr = AVAudioUnitComponentManager.shared()
+        return types.flatMap { t in
+            mgr.components(matching: AudioComponentDescription(componentType: t, componentSubType: 0,
+                                                               componentManufacturer: 0, componentFlags: 0,
+                                                               componentFlagsMask: 0))
+        }.sorted {
+            ($0.manufacturerName.lowercased(), $0.name.lowercased()) <
+            ($1.manufacturerName.lowercased(), $1.name.lowercased())
+        }
+    }
+
+    // MARK: MIDI
+
+    private func refreshMIDITarget() {
+        midiLock.lock()
+        midiBlock = instrument?.unit.auAudioUnit.scheduleMIDIEventBlock
+        midiInstrument = instrument?.unit as? AVAudioUnitMIDIInstrument
+        midiLock.unlock()
+        installArpObserver()
+    }
+
+    /// The arpeggiator runs in the instrument's pre-render callback: its notes are placed
+    /// at exact sample offsets inside the buffer about to be rendered.
+    private func installArpObserver() {
+        if let au = arpObservedAU, let t = arpObserverToken { au.removeRenderObserver(t) }
+        arpObserverToken = nil
+        arpObservedAU = nil
+        guard let au = instrument?.unit.auAudioUnit, let block = au.scheduleMIDIEventBlock else { return }
+        let arp = self.arp
+        let sr = sampleRate
+        let clock = hostClock
+        arpObserverToken = au.token(byAddingRenderObserver: { flags, ts, frames, bus in
+            guard flags.contains(.unitRenderAction_PreRender), bus == 0 else { return }
+            // musical position of this cycle on the ARP / DRUMS bar grid → plugins' own sync
+            if let g = arp.gridForDrums(start: ts.pointee.mSampleTime, hostTime: ts.pointee.mHostTime, sampleRate: sr) {
+                clock.update(bpm: g.bpm, beat: (ts.pointee.mSampleTime - g.origin) / (sr * 60 / g.bpm), sampleRate: sr)
+            }
+            arp.render(sampleTime: ts.pointee.mSampleTime, hostTime: ts.pointee.mHostTime,
+                       frames: Int(frames), sampleRate: sr) { st, d1, d2, offset in
+                var bytes = (st, d1, d2)
+                withUnsafePointer(to: &bytes) { p in
+                    block(AUEventSampleTimeImmediate + AUEventSampleTime(offset), 0, 3,
+                          UnsafeRawPointer(p).assumingMemoryBound(to: UInt8.self))
+                }
+            }
+        })
+        arpObservedAU = au
+    }
+
+    /// Space bar: the latched chord is kept so the arpeggio comes back as it was.
+    func pauseArp() { arp.pause() }
+    func resumeArp() {
+        for ch: UInt8 in 0..<16 { deliverMIDI(0xB0 | ch, 123, 0) }
+        arp.resume()
+    }
+
+    /// Drum module settings from the UI.
+    func setDrums(_ settings: DrumMachine.Settings) {
+        drums.settings = settings
+        arp.setGridLocked(settings.enabled)
+    }
+
+    /// Arpeggiator settings from the UI. Switching it on silences notes already sent directly.
+    func setArp(_ settings: Arpeggiator.Settings) {
+        let wasOn = arp.isOn
+        if settings.enabled && !wasOn {
+            for ch: UInt8 in 0..<16 { deliverMIDI(0xB0 | ch, 123, 0) }
+        }
+        arp.settings = settings
+    }
+
+    /// MIDI input (hardware or computer keyboard): notes go to the arpeggiator when it is on.
+    func sendMIDI(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, length: Int = 3) {
+        if arp.noteIn(status, d1, d2) {
+            midiLock.lock()
+            lastMIDITime = Date.timeIntervalSinceReferenceDate
+            midiLock.unlock()
+            return
+        }
+        deliverMIDI(status, d1, d2, length: length)
+    }
+
+    /// Sends straight to the instrument.
+    private func deliverMIDI(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, length: Int = 3) {
+        midiLock.lock()
+        let block = midiBlock
+        let inst = midiInstrument
+        let kind = status & 0xF0
+        let note = Int(d1 & 0x7F)
+        if kind == 0x90 && d2 > 0 { notesOn[note] = true }
+        else if kind == 0x80 || (kind == 0x90 && d2 == 0) { notesOn[note] = false }
+        else if kind == 0xB0 && (d1 == 123 || d1 == 120) { notesOn = [Bool](repeating: false, count: 128) }
+        if kind != 0xB0 || (d1 != 123 && d1 != 64) { lastMIDITime = Date.timeIntervalSinceReferenceDate }
+        midiLock.unlock()
+        if let block {
+            let bytes: [UInt8] = [status, d1, d2]
+            bytes.withUnsafeBufferPointer { p in
+                block(AudioRack.immediate, 0, length, p.baseAddress!)
+            }
+        } else if let inst {
+            if length == 2 { inst.sendMIDIEvent(status, data1: d1) }
+            else { inst.sendMIDIEvent(status, data1: d1, data2: d2) }
+        }
+    }
+
+    /// `keepArp`: silence the instrument but keep what the arpeggiator holds (latched chord, held
+    /// keys) — used on an output switch, so a latched arpeggio carries on on the new device.
+    func allNotesOff(keepArp: Bool = false) {
+        if !keepArp { arp.reset() }
+        for ch: UInt8 in 0..<16 {
+            sendMIDI(0xB0 | ch, 123, 0)   // All Notes Off
+            sendMIDI(0xB0 | ch, 64, 0)    // Sustain off
+        }
+    }
+
+    private func setupMIDI() {
+        MIDIClientCreateWithBlock("AU Rack" as CFString, &midiClient) { [weak self] note in
+            if note.pointee.messageID == .msgSetupChanged {
+                DispatchQueue.main.async { self?.connectMIDISources() }
+            }
+        }
+        MIDIInputPortCreateWithProtocol(midiClient, "AU Rack In" as CFString, ._1_0, &midiPort) { [weak self] list, _ in
+            self?.handleMIDI(list)
+        }
+        connectMIDISources()
+    }
+
+    private static func displayName(_ obj: MIDIObjectRef) -> String {
+        var cf: Unmanaged<CFString>?
+        guard MIDIObjectGetStringProperty(obj, kMIDIPropertyDisplayName, &cf) == noErr,
+              let s = cf?.takeRetainedValue() else { return "Source \(obj)" }
+        return s as String
+    }
+
+    func connectMIDISources() {
+        for src in connectedSources { MIDIPortDisconnectSource(midiPort, src) }
+        connectedSources.removeAll()
+        for i in 0..<MIDIGetNumberOfSources() {
+            let src = MIDIGetSource(i)
+            guard src != 0, !disabledSourceNames.contains(AudioRack.displayName(src)) else { continue }
+            if MIDIPortConnectSource(midiPort, src, nil) == noErr { connectedSources.append(src) }
+        }
+        onChange?()
+    }
+
+    /// All sources present (enabled or not).
+    var midiSourceNames: [String] {
+        (0..<MIDIGetNumberOfSources()).map { AudioRack.displayName(MIDIGetSource($0)) }
+    }
+
+    var enabledMIDISourceNames: [String] {
+        midiSourceNames.filter { !disabledSourceNames.contains($0) }
+    }
+
+    func setMIDISource(_ name: String, enabled: Bool) {
+        if enabled { disabledSourceNames.remove(name) } else { disabledSourceNames.insert(name) }
+        UserDefaults.standard.set(Array(disabledSourceNames), forKey: "midi.disabledSources")
+        allNotesOff()
+        connectMIDISources()
+    }
+
+    var midiChannel: Int {
+        get { midiLock.lock(); defer { midiLock.unlock() }; return channelFilter }
+        set {
+            midiLock.lock(); channelFilter = max(0, min(16, newValue)); midiLock.unlock()
+            UserDefaults.standard.set(channelFilter, forKey: "midi.channel")
+            allNotesOff()
+            onChange?()
+        }
+    }
+
+    private func handleMIDI(_ list: UnsafePointer<MIDIEventList>) {
+        let wordsOffset = MemoryLayout<MIDIEventPacket>.offset(of: \MIDIEventPacket.words) ?? 12
+        var activity = false
+        midiLock.lock()
+        let filter = channelFilter
+        midiLock.unlock()
+        for packet in list.unsafeSequence() {
+            let count = Int(packet.pointee.wordCount)
+            let words = UnsafeRawPointer(packet).advanced(by: wordsOffset).assumingMemoryBound(to: UInt32.self)
+            var i = 0
+            while i < count {
+                let w = words[i]
+                let mt = Int(w >> 28)
+                let size: Int
+                switch mt {
+                case 0, 1, 2, 6, 7: size = 1
+                case 3, 4, 8, 9, 10: size = 2
+                case 11, 12: size = 3
+                default: size = 4
+                }
+                // MIDI clock (system real-time) is ignored: ARP / DRUMS always run on their own tempo.
+                if mt == 2 { // MIDI 1.0 channel voice
+                    let status = UInt8((w >> 16) & 0xFF)
+                    let d1 = UInt8((w >> 8) & 0x7F)
+                    let d2 = UInt8(w & 0x7F)
+                    let kind = status & 0xF0
+                    if filter == 0 || Int(status & 0x0F) == filter - 1 {
+                        if kind == 0xB0 || kind == 0xE0 {
+                            midiLock.lock(); recordController(status, d1, d2); midiLock.unlock()
+                        }
+                        sendMIDI(status, d1, d2, length: (kind == 0xC0 || kind == 0xD0) ? 2 : 3)
+                        activity = true
+                    }
+                }
+                i += size
+            }
+        }
+        if activity, let cb = onMIDIActivity { DispatchQueue.main.async(execute: cb) }
+    }
+
+    // MARK: Audio devices
+
+    static func defaultOutputDevice() -> AudioDeviceID {
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id)
+        return id
+    }
+
+    static func outputDevices() -> [OutputDevice] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else { return [] }
+
+        return ids.compactMap { id in
+            guard outputChannels(id) > 0 else { return nil }
+            let n = deviceName(id) ?? LF("Device %u", id)
+            guard !isHiddenAggregate(n) else { return nil }   // CoreAudio's internal proxy, not a real device
+            return OutputDevice(id: id, name: n)
+        }
+    }
+
+    static func deviceName(_ id: AudioDeviceID) -> String? {
+        var na = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName,
+                                            mScope: kAudioObjectPropertyScopeGlobal,
+                                            mElement: kAudioObjectPropertyElementMain)
+        var name: Unmanaged<CFString>?
+        var ns = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let st = withUnsafeMutablePointer(to: &name) { AudioObjectGetPropertyData(id, &na, 0, nil, &ns, $0) }
+        return st == noErr ? name?.takeRetainedValue() as String? : nil
+    }
+
+    static func outputChannels(_ id: AudioDeviceID) -> Int {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+                                           mScope: kAudioDevicePropertyScopeOutput,
+                                           mElement: kAudioObjectPropertyElementMain)
+        var s: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &a, 0, nil, &s) == noErr, s > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(s), alignment: 16)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &a, 0, nil, &s, raw) == noErr else { return 0 }
+        let abl = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return abl.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    /// "CADefaultDeviceAggregate-<pid>-<n>": private aggregate macOS creates so the engine
+    /// can follow the system default output. Never shown to the user.
+    static func isHiddenAggregate(_ name: String) -> Bool {
+        name.hasPrefix("CADefaultDeviceAggregate")
+    }
+
+    /// The real device the sound goes to (resolves CoreAudio's private aggregate).
+    static func realOutputDevice(_ id: AudioDeviceID) -> AudioDeviceID {
+        guard let n = deviceName(id), isHiddenAggregate(n) else { return id }
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioAggregateDevicePropertyActiveSubDeviceList,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 {
+            var subs = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+            if AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &subs) == noErr,
+               let out = subs.first(where: { outputChannels($0) > 0 }) {
+                return out
+            }
+        }
+        return defaultOutputDevice()
+    }
+
+    /// Device the sound actually goes to, and its name, for display.
+    var outputDevice: AudioDeviceID { AudioRack.realOutputDevice(currentDevice) }
+    var outputDeviceName: String {
+        let n = AudioRack.deviceName(outputDevice) ?? ""
+        return n.isEmpty || AudioRack.isHiddenAggregate(n) ? L("Default output") : n
+    }
+
+    func setOutputDevice(_ id: AudioDeviceID) {
+        allNotesOff(keepArp: true)
+        engine.stop()
+        guard let au = engine.outputNode.audioUnit else { return }
+        var dev = id
+        let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                      &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
+        if st == noErr { currentDevice = id }
+        applySavedBufferSize()
+        rewire()
+    }
+
+    /// Output chosen in AU Rack's menu: AU Rack always plays on the Mac's output, so the choice
+    /// becomes the Mac's default output and the system-output listener below moves the engine there
+    /// (the path that works with AVAudioEngine; setting the output unit's device directly while the
+    /// engine sits on CoreAudio's default-device aggregate was ignored). Falls back to the direct
+    /// switch if macOS refuses the change.
+    func chooseOutputDevice(_ id: AudioDeviceID) {
+        guard id != AudioRack.defaultOutputDevice() else {
+            if id != outputDevice { setOutputDevice(id) }
+            return
+        }
+        var dev = id
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        let st = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil,
+                                            UInt32(MemoryLayout<AudioDeviceID>.size), &dev)
+        if st != noErr { setOutputDevice(id) }          // listener does the switch on success
+    }
+
+    /// AU Rack plays on the Mac's output: set explicitly at launch (the engine could otherwise keep
+    /// a stale device), then followed whenever the system output changes (System Settings, menu bar).
+    private func followSystemOutput() {
+        let def = AudioRack.defaultOutputDevice()
+        if let au = engine.outputNode.audioUnit {
+            var id = def
+            if AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                    &id, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr { currentDevice = def }
+        }
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main) { [weak self] _, _ in
+            guard let self else { return }
+            let now = AudioRack.defaultOutputDevice()
+            if now != self.currentDevice { self.setOutputDevice(now) }
+        }
+    }
+
+    func bufferSize() -> UInt32 {
+        var frames: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        AudioObjectGetPropertyData(currentDevice, &addr, 0, nil, &size, &frames)
+        return frames
+    }
+
+    /// Buffer size chosen for each output device (by UID), re-applied at launch / device change.
+    private var bufferKey: String {
+        let real = AudioRack.realOutputDevice(currentDevice)
+        return AudioRack.deviceUID(real) ?? AudioRack.deviceName(real) ?? "default"
+    }
+
+    func applySavedBufferSize() {
+        let saved = UserDefaults.standard.dictionary(forKey: "bufferSizes") as? [String: Int] ?? [:]
+        guard let f = saved[bufferKey], f > 0, UInt32(f) != bufferSize() else { return }
+        writeBufferSize(UInt32(f))
+    }
+
+    static func deviceUID(_ id: AudioDeviceID) -> String? {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID,
+                                           mScope: kAudioObjectPropertyScopeGlobal,
+                                           mElement: kAudioObjectPropertyElementMain)
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let st = withUnsafeMutablePointer(to: &uid) { AudioObjectGetPropertyData(id, &a, 0, nil, &size, $0) }
+        return st == noErr ? uid?.takeRetainedValue() as String? : nil
+    }
+
+    private func writeBufferSize(_ frames: UInt32) {
+        var f = frames
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        AudioObjectSetPropertyData(currentDevice, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &f)
+    }
+
+    func setBufferSize(_ frames: UInt32) {
+        var saved = UserDefaults.standard.dictionary(forKey: "bufferSizes") as? [String: Int] ?? [:]
+        saved[bufferKey] = Int(frames)
+        UserDefaults.standard.set(saved, forKey: "bufferSizes")
+        var f = frames
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        AudioObjectSetPropertyData(currentDevice, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &f)
+        rewire()        // restart the engine so every unit renders at the new size
+    }
+
+    // MARK: Sessions
+
+    func saved(_ s: Slot) -> SavedUnit {
+        var data: Data?
+        if let st = s.unit.auAudioUnit.fullStateForDocument {
+            data = try? PropertyListSerialization.data(fromPropertyList: st, format: .binary, options: 0)
+        }
+        let d = s.component
+        return SavedUnit(type: d.componentType, subType: d.componentSubType, manufacturer: d.componentManufacturer,
+                         name: s.name, state: data, bypassed: s.bypassed, mix: s.mix)
+    }
+
+    func snapshot() -> RackSession {
+        RackSession(instrument: instrument.map(saved), effects: effects.map(saved),
+                    volume: pendingVolume ?? engine.mainMixerNode.outputVolume, arp: arp.settings, drums: drums.settings,
+                    makeup: makeupDB, buffer: bufferSize())
+    }
+
+    func applyState(_ su: SavedUnit, to unit: AVAudioUnit) {
+        guard let data = su.state,
+              let st = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return }
+        unit.auAudioUnit.fullStateForDocument = st
+    }
+
+    /// Reloads a session. `completion` receives the names of plugins that could not be restored.
+    /// Opens a session. The new plugins are loaded and set up first, while the current session keeps
+    /// playing and stays on screen; then everything is swapped in one go (one engine restart instead
+    /// of one per plugin) — no "no instrument" step in between, and much faster with long chains.
+    func restore(_ session: RackSession, completion: @escaping ([String]) -> Void) {
+        let all: [SavedUnit] = (session.instrument.map { [$0] } ?? []) + session.effects
+        var loaded = [AVAudioUnit?](repeating: nil, count: all.count)
+        var failed: [String] = []
+        let group = DispatchGroup()
+        for (i, su) in all.enumerated() {
+            group.enter()
+            load(su.description, name: su.name) { result in
+                if case .success(let u) = result { loaded[i] = u } else { failed.append(su.name) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            // settings into the plugins before they go live
+            for (i, u) in loaded.enumerated() { if let u { self.applyState(all[i], to: u) } }
+
+            // swap, silent: output muted, one stop / rewire / start
+            self.pendingVolume = session.volume
+            self.engine.mainMixerNode.outputVolume = 0
+            self.allNotesOff()
+            self.engine.stop()
+            if let b = session.buffer, b > 0, b != self.bufferSize() { self.writeBufferSize(b) }
+            if let i = self.instrument { self.engine.detach(i.unit) }
+            for e in self.effects { self.engine.detach(e.unit) }
+            self.instrument = nil
+            self.effects = []
+
+            var start = 0
+            if session.instrument != nil {
+                start = 1
+                if let u = loaded[0] {
+                    if (try? self.checkStereo(u, needsInput: false)) != nil {
+                        self.engine.attach(u)
+                        self.instrument = Slot(unit: u)
+                    } else { failed.append(all[0].name) }
+                }
+            }
+            for k in start..<all.count {
+                guard let u = loaded[k] else { continue }
+                if (try? self.checkStereo(u, needsInput: true)) != nil {
+                    self.engine.attach(u)
+                    let slot = Slot(unit: u)
+                    slot.bypassed = all[k].bypassed
+                    slot.mix = all[k].mix ?? 1
+                    self.effects.append(slot)
+                } else { failed.append(all[k].name) }
+            }
+            self.makeupDB = session.makeup ?? 0
+            var arpSettings = session.arp ?? Arpeggiator.Settings()
+            arpSettings.migrate()
+            self.setArp(arpSettings)
+            var drumSettings = session.drums ?? DrumMachine.Settings()
+            drumSettings.migrate()
+            self.setDrums(drumSettings)
+            self.rewire()
+            completion(failed)
+            self.fadeIn(to: session.volume)
+        }
+    }
+
+    /// Master volume being restored (the knob shows it while the output fades in).
+    private(set) var pendingVolume: Float?
+
+    /// Output back up after a session load: 60 ms of settling, then a ~100 ms fade.
+    private func fadeIn(to volume: Float) {
+        let mixer = engine.mainMixerNode
+        mixer.outputVolume = 0
+        let steps = 12
+        for k in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06 + 0.008 * Double(k)) {
+                mixer.outputVolume = volume * Float(k) / Float(steps)
+                if k == steps { self.pendingVolume = nil }
+            }
+        }
+    }
+}

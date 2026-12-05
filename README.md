@@ -1,0 +1,106 @@
+# AU Rack
+
+**A standalone Audio Unit host for macOS: one instrument slot plus an unlimited chain of effects, in a hardware-rack window.**
+
+*[Version française plus bas](#français)*
+
+Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you like, and play it from any MIDI controller without opening a DAW. Close the window and AU Rack moves to the menu bar: the synth keeps playing like a hardware module.
+
+## Features
+
+- **1 instrument + unlimited effects.** Drag to reorder the effects, and use per-effect **IN** switches for a host-side bypass that works with every plugin.
+- **Arpeggiator / trance gate.** ARP button on the instrument: UP, DOWN, U/D, RND, ORD and CHORD modes, 10 accented trance gate patterns, rate, octaves, gate, swing, latch; own tempo (120 BPM by default, set by hand; incoming MIDI clock is ignored).
+- **Drums.** A small built-in kick / hat / clap groove (4 patterns) on the arpeggiator's tempo, to play trance gates against.
+- **MIX knob per effect.** 100 % = series; lower values run the effect in parallel with the dry signal (parallel compression, saturation…), with automatic latency compensation.
+- **Plugin windows.** Plugins open in their own UI (AUv3, then AUv2 Cocoa, then the generic Apple view). The windows can be resized with the aspect ratio locked, from 50 % to 300 %, and the zoom is remembered per plugin.
+- **Logic-style picker.** It has a search field with instant filtering, arrow-key navigation and Return to load.
+- **Emulation search.** Find plugins by the gear they emulate ("virus" → OsTIrus, "303" → Phoscyon).
+- **Semantic search.** Type `phaser`, `reverb`, `tape` or `vocal` to find every matching plugin, even when its name says nothing. It relies on:
+  - 52 categories with French and English synonyms;
+  - a database of about 380 known plugins;
+  - the AU tags each plugin declares;
+  - heuristics on plugin names.
+- **AI categories.** *Plugin → Export Plugin List…* writes your plugin list. An AI assistant can categorize it, and *Import AI Categories…* brings the result back. The format is `{ "Maker | Name": ["phaser", "modulation"] }`.
+- **MIDI.** Choose which sources to use and set a channel filter (omni or 1–16). The computer keyboard also plays notes, mapped by physical key position so it works on AZERTY and QWERTY.
+- **Audio settings.** Pick the output device and the buffer size, and watch the master meters.
+- **Sessions.** Save and reload `.aurack` files, which keep each plugin's state, the order of the chain and the bypass settings.
+- **Three themes.**
+  - **Modern** (⌘1): espresso, copper and orange.
+  - **Studio** (⌘2): a matte black faceplate with screws in the rack ears and white OLED-style displays.
+  - **Retro** (⌘3): a 90s multi-effect look with blue 5×7 dot-matrix VFD displays.
+- **Menu bar mode.** Closing the window hides the app from the Dock while the audio keeps running. The menu bar icon lets you:
+  - show the rack again;
+  - open the instrument or an effect;
+  - mute;
+  - quit.
+- **Bilingual.** The interface is in English or French, following the macOS language.
+
+## Requirements
+
+- macOS 12 or later, on Apple Silicon or Intel.
+- Command Line Tools (`xcode-select --install`). Xcode itself is not required.
+
+## Build & install
+
+```sh
+bash build.sh            # builds "AU Rack.app" in the current folder
+bash build.sh install    # builds and copies it to /Applications
+open "/Applications/AU Rack.app"
+```
+
+### Disk image
+
+```sh
+bash dist.sh             # builds build/AURack-<version>.dmg (installs dmgbuild via pip on first run)
+```
+
+### First launch
+
+AU Rack is signed ad hoc, not notarized by Apple, so macOS blocks it the first time when it was downloaded:
+open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+Or, in Terminal: `xattr -dr com.apple.quarantine "/Applications/AU Rack.app"`
+
+## Limitations
+
+- There is one instrument per rack and a single chain: no sends, buses or split routing (per-effect MIX covers parallel processing).
+- Apple's built-in Logic Pro plugins are not exposed to other hosts by macOS, so they cannot be loaded.
+- Every effect runs in stereo.
+
+---
+
+## Français
+
+**Hôte Audio Unit autonome pour macOS : un slot instrument et une chaîne d'effets illimitée, dans une fenêtre façon rack hardware.**
+
+AU Rack charge un synthé logiciel (AUv2 ou AUv3), y ajoute autant d'effets AU que vous voulez et se joue depuis n'importe quel clavier MIDI, sans DAW. Quand vous fermez la fenêtre, l'app passe dans la barre des menus et le synthé continue de jouer comme un module hardware.
+
+### Fonctions
+
+- **Arpégiateur / trance gate.** Bouton ARP sur l'instrument : modes UP, DOWN, U/D, RND, ORD et CHORD, 10 patterns de trance gate accentués, vitesse, octaves, gate, swing, latch ; tempo propre (120 BPM par défaut, réglé à la main ; l'horloge MIDI entrante est ignorée).
+- **Batterie.** Un petit rythme intégré kick / charley / clap (4 patterns) au tempo de l'arpégiateur, pour jouer les trance gates sur un kick.
+- **Recherche par émulation.** « virus » trouve OsTIrus, « 303 » trouve Phoscyon.
+- **Bouton MIX par effet.** À 100 % l'effet est en série ; en dessous, il passe en parallèle avec le son direct (compression parallèle, saturation…), avec compensation automatique de la latence.
+- **Un instrument et des effets en nombre illimité.** Les effets se réordonnent par glisser-déposer. Le bypass **IN** se fait côté hôte, donc il est fiable avec tous les plugins.
+- **Fenêtres plugin.** L'interface native de chaque plugin s'affiche dans une fenêtre redimensionnable avec ses proportions conservées, de 50 % à 300 %. Le zoom est mémorisé pour chaque plugin.
+- **Recherche sémantique.** En tapant `phaser`, `reverb` ou `tape`, vous trouvez tous les plugins concernés, même si leur nom ne le dit pas. Vous pouvez exporter votre liste de plugins, la faire catégoriser par une IA, puis réimporter le résultat.
+- **MIDI.** Vous choisissez les sources et le canal (omni ou 1 à 16). Le clavier de l'ordinateur joue aussi des notes, en AZERTY comme en QWERTY.
+- **Sessions.** Les fichiers `.aurack` conservent l'état des plugins, l'ordre de la chaîne et les bypass.
+- **Trois thèmes.** Moderne (⌘1), Studio (⌘2) et Rétro (⌘3).
+- **Barre des menus.** L'icône donne accès au rack, à l'instrument, aux effets, à la coupure du son et à la commande Quitter.
+- **Bilingue.** L'interface s'affiche en français ou en anglais selon la langue de macOS.
+
+### Compilation
+
+```sh
+bash build.sh install && open "/Applications/AU Rack.app"
+```
+
+La compilation demande macOS 12 ou plus récent et les Command Line Tools (`xcode-select --install`).
+
+`bash dist.sh` (installe `dmgbuild` via pip au premier lancement) produit une image disque `build/AURack-<version>.dmg` : il suffit de glisser AU Rack dans Applications.
+
+Au premier lancement d'une version téléchargée, macOS bloque l'app (signée ad hoc, non notarisée) : **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**, ou `xattr -dr com.apple.quarantine "/Applications/AU Rack.app"`.
+
+## License
+
+MIT

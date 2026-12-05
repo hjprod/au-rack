@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2E221B"/><stop offset="1" stop-color="#140E0A"/></linearGradient>
+<radialGradient id="warm" cx="0.5" cy="0.45" r="0.6"><stop offset="0" stop-color="#FF7A1A" stop-opacity="0.16"/><stop offset="1" stop-color="#FF7A1A" stop-opacity="0"/></radialGradient>
+<linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9A887A"/><stop offset="1" stop-color="#7E6E62"/></linearGradient>
+</defs>
+<rect width="660" height="400" fill="url(#bg)"/>
+<rect width="660" height="400" fill="url(#warm)"/>
+<rect x="0" y="0" width="660" height="4" fill="#FF7A1A"/>
+<text x="330" y="52" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="6" fill="#FF8A2A">AU RACK</text>
+<rect x="70" y="92" width="190" height="200" rx="16" fill="url(#card)" stroke="#C88A55" stroke-opacity="0.55" stroke-width="1.5"/>
+<rect x="400" y="92" width="190" height="200" rx="16" fill="url(#card)" stroke="#C88A55" stroke-opacity="0.55" stroke-width="1.5"/>
+<g fill="none" stroke="#FF7A1A" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+<path d="M285 190 H365"/><path d="M345 168 L370 190 L345 212"/>
+</g>
+<text x="330" y="338" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" fill="#EFE4D8">Drag AU Rack to Applications</text>
+<text x="330" y="362" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13" font-style="italic" fill="#B9A796">Glissez AU Rack dans Applications</text>
+</svg>
