@@ -3,20 +3,33 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-ARCH="$(uname -m)"
 APP="build/AU Rack.app"
+# Universal binary (Apple Silicon + Intel) by default; ARCHS="arm64" ./build.sh for a single slice.
+ARCHS="${ARCHS:-arm64 x86_64}"
 
-echo "→ Compiling ($ARCH)…"
+echo "→ Compiling ($ARCHS)…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-
-swiftc -O -swift-version 5 \
-  -target "$ARCH-apple-macos12.0" \
-  Sources/*.swift \
-  -o "$APP/Contents/MacOS/AURack" \
-  -framework AppKit -framework AVFoundation -framework AudioToolbox \
-  -framework CoreAudio -framework CoreAudioKit -framework CoreMIDI \
-  -framework UniformTypeIdentifiers
+TMP="$(mktemp -d)"
+SLICES=()
+for A in $ARCHS; do
+  # Intel slice targets macOS 12.3: recent Command Line Tools no longer ship the x86_64
+  # Swift back-deployment library needed below 12.3 (Swift 5.6 runtime).
+  # From 12.3 the OS already has that runtime, so the compatibility library is switched off.
+  if [[ "$A" == "x86_64" ]]; then MIN=12.3; EXTRA=(-runtime-compatibility-version none); else MIN=12.0; EXTRA=(); fi
+  echo "  · $A (macOS $MIN+)"
+  swiftc -O -swift-version 5 \
+    -target "$A-apple-macos$MIN" ${EXTRA[@]+"${EXTRA[@]}"} \
+    Sources/*.swift \
+    -o "$TMP/AURack-$A" \
+    -framework AppKit -framework AVFoundation -framework AudioToolbox \
+    -framework CoreAudio -framework CoreAudioKit -framework CoreMIDI \
+    -framework UniformTypeIdentifiers
+  SLICES+=("$TMP/AURack-$A")
+done
+lipo -create "${SLICES[@]}" -output "$APP/Contents/MacOS/AURack"
+rm -rf "$TMP"
+echo "  → $(lipo -archs "$APP/Contents/MacOS/AURack")"
 
 cp Info.plist "$APP/Contents/Info.plist"
 cp -R Resources/*.lproj "$APP/Contents/Resources/"

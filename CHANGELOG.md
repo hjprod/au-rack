@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.1 — 2026-12-05
+- **Universal binary**: AU Rack now runs natively on Intel Macs as well as Apple Silicon (1.2.0 was built for Apple Silicon only). `build.sh` compiles both slices and joins them with `lipo`; `ARCHS="arm64" ./build.sh` builds a single slice. The Intel slice needs macOS 12.3 or later.
+
 ## 1.2.0 — 2026-12-05
 - **Arpeggiator / trance gate.** ARP button on the instrument: the ARP module unfolds under it.
   - Modes UP, DOWN, U/D, RND, ORD and **CHORD** (the held chord retriggered on a gate pattern).
