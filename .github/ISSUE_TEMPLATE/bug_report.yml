@@ -1,0 +1,55 @@
+name: Bug report
+description: Something does not work as described in the manual.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. A report with the steps to reproduce gets fixed much faster.
+        Questions and "how do I…" belong in **Discussions**, not here.
+  - type: input
+    id: version
+    attributes:
+      label: AU Rack version
+      description: AU Rack menu → About AU Rack (e.g. 1.2.2 (107))
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      description: e.g. macOS 26.1, MacBook Pro M1 Pro / iMac Intel
+    validations:
+      required: true
+  - type: input
+    id: audio
+    attributes:
+      label: Audio output and buffer
+      description: e.g. MOTU M4, 48 kHz, 256 samples / MacBook speakers
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Plugins involved
+      description: Instrument and effects in the rack, with their maker and version if you know it.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Load …
+        2. Switch …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happens, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Crash report or logs (optional)
+      description: For a crash, paste the first ~60 lines of the report macOS shows. For other problems, Console.app filtered on "AURack".
+      render: text

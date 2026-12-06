@@ -1,0 +1,20 @@
+name: Feature request
+description: An idea that fits AU Rack (one instrument, played live from a keyboard).
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        AU Rack stays deliberately small: one instrument, an effects chain, ARP and DRUMS, played live.
+        Ideas that keep that spirit have the best chance.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The musical situation, not the solution. e.g. "switch sounds between two songs without stopping".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How you imagine it (optional)

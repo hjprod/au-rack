@@ -1,10 +1,26 @@
 # AU Rack
 
-**A standalone Audio Unit host for macOS: one instrument slot plus an unlimited chain of effects, in a hardware-rack window.**
+**A standalone Audio Unit host for macOS: one instrument, an unlimited effects chain, an arpeggiator / trance gate and a drum machine — played live from a MIDI or computer keyboard, without a DAW.**
 
-*[Version française plus bas](#français)*
+![AU Rack in its three themes: Modern, Studio and Retro](docs/themes.png)
 
-Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you like, and play it from any MIDI controller without opening a DAW. Close the window and AU Rack moves to the menu bar: the synth keeps playing like a hardware module.
+**[⬇ Download the latest version (DMG)](https://github.com/hjprod/au-rack/releases/latest)** · universal (Apple Silicon + Intel) · free and open source (MIT) · user manuals in English and French attached to each release
+
+> **First launch:** AU Rack is not notarized by Apple, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+
+*[Version française plus bas](#français)* · Questions and ideas: [Discussions](https://github.com/hjprod/au-rack/discussions) · Bugs: [Issues](https://github.com/hjprod/au-rack/issues)
+
+Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you like, and play it from any MIDI controller. Close the window and AU Rack moves to the menu bar: the synth keeps playing like a hardware module.
+
+<p align="center"><img src="docs/rack.png" width="560" alt="The full rack: instrument, ARP in CHORD mode, DRUMS, three effects"></p>
+
+**Trance gate on any synth.** The ARP's CHORD mode retriggers the held chord on 16-step accented patterns, locked to the built-in drums and to the plugins' own tempo:
+
+![ARP module in CHORD mode, pattern 3-3-2, latched](docs/arp.png)
+
+**Find plugins by what they are, not only by name** — category, emulated hardware, maker initials:
+
+<p align="center"><img src="docs/picker.png" width="480" alt="Plugin picker: searching virus finds Virus TI by name and OsTIrus as an emulation"></p>
 
 ## Features
 
@@ -26,8 +42,8 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 - **Sessions.** Save and reload `.aurack` files, which keep each plugin's state, the order of the chain and the bypass settings.
 - **Three themes.**
   - **Modern** (⌘1): espresso, copper and orange.
-  - **Studio** (⌘2): a matte black faceplate with screws in the rack ears and white OLED-style displays.
-  - **Retro** (⌘3): a 90s multi-effect look with blue 5×7 dot-matrix VFD displays.
+  - **Studio** (⌘2): bead-blasted metal front in the spirit of the Neve Portico II, red, white and slate cylindrical knobs with a heavy, damped feel.
+  - **Retro** (⌘3): satin black front in the spirit of the Lexicon PCM 81, blue dot-matrix VFD displays, flat fluted knobs.
 - **Menu bar mode.** Closing the window hides the app from the Dock while the audio keeps running. The menu bar icon lets you:
   - show the rack again;
   - open the instrument or an effect;
@@ -69,6 +85,12 @@ Or, in Terminal: `xattr -dr com.apple.quarantine "/Applications/AU Rack.app"`
 ---
 
 ## Français
+
+**[⬇ Télécharger la dernière version (DMG)](https://github.com/hjprod/au-rack/releases/latest)** · universel (Apple Silicon + Intel) · gratuit et open source (MIT) · manuels en français et en anglais joints à chaque release
+
+> **Premier lancement :** AU Rack n'est pas notarisé par Apple, macOS le bloque la première fois. Ouvrez **Réglages Système → Confidentialité et sécurité**, descendez et cliquez sur **Ouvrir quand même**.
+
+Questions et idées : [Discussions](https://github.com/hjprod/au-rack/discussions) · Bugs : [Issues](https://github.com/hjprod/au-rack/issues)
 
 **Hôte Audio Unit autonome pour macOS : un slot instrument et une chaîne d'effets illimitée, dans une fenêtre façon rack hardware.**
 
