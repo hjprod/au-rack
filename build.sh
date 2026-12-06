@@ -13,10 +13,14 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 TMP="$(mktemp -d)"
 SLICES=()
 for A in $ARCHS; do
-  # Intel slice targets macOS 12.3: recent Command Line Tools no longer ship the x86_64
-  # Swift back-deployment library needed below 12.3 (Swift 5.6 runtime).
-  # From 12.3 the OS already has that runtime, so the compatibility library is switched off.
-  if [[ "$A" == "x86_64" ]]; then MIN=12.3; EXTRA=(-runtime-compatibility-version none); else MIN=12.0; EXTRA=(); fi
+  # Minimum macOS: 11.0 by default (MIN_MACOS=12.0 ./build.sh to change it).
+  # Below 12.3 the Intel slice needs Apple's Swift back-deployment library, shipped with Xcode
+  # but not with the bare Command Line Tools. Without it, the Intel slice falls back to 12.3.
+  MIN="${MIN_MACOS:-11.0}"; EXTRA=()
+  if [[ "$A" == "x86_64" ]] && ! ls "$(dirname "$(xcrun -f swiftc)")"/../lib/swift*/macosx/libswiftCompatibility56.a >/dev/null 2>&1; then
+    MIN=12.3; EXTRA=(-runtime-compatibility-version none)
+    echo "  ⚠︎ No Swift back-deployment library (install Xcode): Intel slice limited to macOS 12.3+."
+  fi
   echo "  · $A (macOS $MIN+)"
   if swiftc -O -swift-version 5 \
     -target "$A-apple-macos$MIN" ${EXTRA[@]+"${EXTRA[@]}"} \
