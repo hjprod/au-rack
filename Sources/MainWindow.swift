@@ -1079,7 +1079,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if quiet { return }
         let rate = Arpeggiator.rates[min(max(s.rate, 0), Arpeggiator.rates.count - 1)].label
         let pattern = Arpeggiator.patterns[min(max(s.pattern, 0), Arpeggiator.patterns.count - 1)].name
-        let gate = Arpeggiator.gateDescription(s.gate, rate: s.rate, bpm: rack.arp.tempo.bpm)
+        let gate = Arpeggiator.gateDescription(s.gate, rate: s.rate, bpm: rack.arp.tempo.bpm, mode: s.mode)
         setStatus(s.enabled ? LF("Arpeggiator: %@ · %@ · %@%@", s.mode.label, rate, s.mode == .chord ? pattern : "—",
                                  (s.latch ? " · LATCH" : "") + " · gate " + gate)
                             : L("Arpeggiator off"))
@@ -1102,7 +1102,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Default session (launch without a session, or New Session): drums back to factory settings —
-    /// groove 4/4 + HAT, kick 55 Hz (A1), decay 1/8, level 70 %, switched off.
+    /// groove 4/4 (kick only), kick 55 Hz (A1), decay 1/8, level 70 %, switched off.
     private func resetDrumsToDefault() {
         let d = DrumMachine.Settings()
         rack.setDrums(d)

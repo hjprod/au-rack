@@ -25,7 +25,7 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 ## Features
 
 - **1 instrument + unlimited effects.** Drag to reorder the effects, and use per-effect **IN** switches for a host-side bypass that works with every plugin.
-- **Arpeggiator / trance gate.** ARP button on the instrument: UP, DOWN, U/D, RND, ORD and CHORD modes, 10 accented trance gate patterns, rate, octaves, gate, swing, latch; own tempo (120 BPM by default, set by hand; incoming MIDI clock is ignored).
+- **Arpeggiator / trance gate.** ARP button on the instrument: UP, DOWN, U/D, RND, ORD, HARP (orchestral harp arpeggios) and CHORD modes, 10 accented trance gate patterns, rate, octaves, gate, swing, latch; own tempo (120 BPM on first launch, then the last tempo you set; incoming MIDI clock is ignored).
 - **Drums.** A small built-in kick / hat / clap groove (4 patterns) on the arpeggiator's tempo, to play trance gates against.
 - **MIX knob per effect.** 100 % = series; lower values run the effect in parallel with the dry signal (parallel compression, saturation…), with automatic latency compensation.
 - **Plugin windows.** Plugins open in their own UI (AUv3, then AUv2 Cocoa, then the generic Apple view). The windows can be resized with the aspect ratio locked, from 50 % to 300 %, and the zoom is remembered per plugin.
@@ -53,8 +53,8 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 
 ## Requirements
 
-- macOS 12 or later on Apple Silicon, macOS 12.3 or later on Intel (universal binary).
-- Command Line Tools (`xcode-select --install`). Xcode itself is not required.
+- macOS 11 Big Sur or later, on Apple Silicon and Intel (universal binary).
+- To build: Xcode (it ships the Swift back-deployment library the Intel slice needs below macOS 12.3). With the Command Line Tools alone (`xcode-select --install`), the build still works but the Intel slice then needs macOS 12.3.
 
 ## Build & install
 
@@ -98,7 +98,7 @@ AU Rack charge un synthé logiciel (AUv2 ou AUv3), y ajoute autant d'effets AU q
 
 ### Fonctions
 
-- **Arpégiateur / trance gate.** Bouton ARP sur l'instrument : modes UP, DOWN, U/D, RND, ORD et CHORD, 10 patterns de trance gate accentués, vitesse, octaves, gate, swing, latch ; tempo propre (120 BPM par défaut, réglé à la main ; l'horloge MIDI entrante est ignorée).
+- **Arpégiateur / trance gate.** Bouton ARP sur l'instrument : modes UP, DOWN, U/D, RND, ORD, HARP (arpèges de harpe façon orchestre) et CHORD, 10 patterns de trance gate accentués, vitesse, octaves, gate, swing, latch ; tempo propre (120 BPM au premier lancement, puis le dernier tempo réglé ; l'horloge MIDI entrante est ignorée).
 - **Batterie.** Un petit rythme intégré kick / charley / clap (4 patterns) au tempo de l'arpégiateur, pour jouer les trance gates sur un kick.
 - **Recherche par émulation.** « virus » trouve OsTIrus, « 303 » trouve Phoscyon.
 - **Bouton MIX par effet.** À 100 % l'effet est en série ; en dessous, il passe en parallèle avec le son direct (compression parallèle, saturation…), avec compensation automatique de la latence.
@@ -117,7 +117,7 @@ AU Rack charge un synthé logiciel (AUv2 ou AUv3), y ajoute autant d'effets AU q
 bash build.sh install && open "/Applications/AU Rack.app"
 ```
 
-La compilation demande macOS 12 ou plus récent et les Command Line Tools (`xcode-select --install`).
+AU Rack tourne sous macOS 11 ou plus récent. Pour compiler, installez Xcode ; avec les seuls Command Line Tools (`xcode-select --install`), la version Intel demande macOS 12.3.
 
 `bash dist.sh` (installe `dmgbuild` via pip au premier lancement) produit une image disque `build/AURack-<version>.dmg` : il suffit de glisser AU Rack dans Applications.
 

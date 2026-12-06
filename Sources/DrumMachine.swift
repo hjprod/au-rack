@@ -72,7 +72,7 @@ final class DrumMachine {
 
     struct Settings: Codable, Equatable {
         var enabled = false
-        var pattern = 1          // 4/4 + HAT
+        var pattern = 0          // 4/4 (kick only)
         var tune = 0.4286        // 0…1 → 40…75 Hz (default 55 Hz = A1)
         var decay = DrumMachine.defaultDecay   // 0…1 → kick length 1/32 … 1/2 note (default 1/8)
         var level = 0.7          // 0…1

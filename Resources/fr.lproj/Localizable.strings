@@ -288,3 +288,4 @@
 "Choose" = "Choisir";
 "Session library: %@" = "Bibliothèque de sessions : %@";
 "Load ▾" = "Charger ▾";
+"strings ring %.0f ms" = "cordes tenues %.0f ms";

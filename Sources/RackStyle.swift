@@ -1359,6 +1359,8 @@ final class MeterView: NSView {
                       Rack.attrs(Rack.font(7, .bold), Rack.text, align: .right))
             for (ch, level) in [levels.0, levels.1].enumerated() {
                 let db = Double(level) * 24 - 24
+                // level 0 means "−24 dB or quieter": the 24 row must stay dark in silence
+                let lit = level > 0.001 && db >= row.db
                 let seg = NSRect(x: labelW + CGFloat(ch) * (colW + 3), y: cy - ledH / 2, width: colW, height: ledH)
                 // a real component: black plastic bezel standing on the panel (the paint stops at it)
                 let bezel = NSBezierPath(roundedRect: seg.insetBy(dx: -1.6, dy: -1.6), xRadius: 1.5, yRadius: 1.5)
@@ -1371,7 +1373,7 @@ final class MeterView: NSView {
                 Rack.hex(0x0A0A0B).setFill()
                 bezel.fill()
                 NSGraphicsContext.restoreGraphicsState()
-                if db >= row.db {
+                if lit {
                     NSGraphicsContext.saveGraphicsState()
                     let g = NSShadow()
                     g.shadowColor = row.color
@@ -1385,7 +1387,7 @@ final class MeterView: NSView {
                     NSGradient(colors: [Rack.darker(row.color, 0.5), Rack.darker(row.color, 0.7)])?.draw(in: seg, angle: 90)
                 }
                 // lens highlight (top edge)
-                Rack.hex(0xFFFFFF, db >= row.db ? 0.35 : 0.14).setFill()
+                Rack.hex(0xFFFFFF, lit ? 0.35 : 0.14).setFill()
                 NSRect(x: seg.minX + 1, y: seg.minY + 0.6, width: seg.width - 2, height: 0.9).fill()
             }
         }

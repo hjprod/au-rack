@@ -12,9 +12,14 @@ final class Arpeggiator {
     // MARK: Settings
 
     enum Mode: Int, CaseIterable, Codable {
-        case up, down, upDown, random, order, chord
-        var label: String { ["UP", "DOWN", "U/D", "RND", "ORD", "CHORD"][rawValue] }
+        case up, down, upDown, random, order, chord, harp
+        var label: String { ["UP", "DOWN", "U/D", "RND", "ORD", "CHORD", "HARP"][rawValue] }
+        /// Order shown in menus and on the MODE screen (raw values are saved in sessions: never reorder them).
+        static let displayOrder: [Mode] = [.up, .down, .upDown, .random, .order, .harp, .chord]
     }
+
+    /// HARP: a string rings this many steps at GATE 100 % (strings overlap, as on a harp).
+    static let harpRingSteps = 8.0
 
     struct Rate { let label: String; let beats: Double; let ticks: Int }   // ticks = MIDI clock ticks (24 ppqn)
     static let tempoPresets: [Double] = [90, 100, 110, 120, 124, 125, 126, 128, 130, 132, 134, 136, 138, 140, 145, 150, 160, 174]
@@ -23,8 +28,12 @@ final class Arpeggiator {
     static let gatePresets: [Double] = [0.25, 0.5, 0.75, 0.9, 1.0]
 
     /// "75 % · 1/32. · 31 ms of air" — what a gate value means at the current rate and tempo.
-    static func gateDescription(_ gate: Double, rate: Int, bpm: Double) -> String {
+    static func gateDescription(_ gate: Double, rate: Int, bpm: Double, mode: Mode = .up) -> String {
         let r = rates[min(max(rate, 0), rates.count - 1)]
+        if mode == .harp {
+            let ms = gate * harpRingSteps * r.beats * 60 / bpm * 1000
+            return "\(Int((gate * 100).rounded())) % · " + String(format: L("strings ring %.0f ms"), ms)
+        }
         let beats = r.beats * gate                       // note length in quarter notes
         let names: [(Double, String)] = [(1, "1/4"), (0.75, "1/8."), (0.5, "1/8"), (0.375, "1/16."), (1.0 / 3, "1/8T"),
                                          (0.25, "1/16"), (0.1875, "1/32."), (1.0 / 6, "1/16T"), (0.125, "1/32"),
@@ -105,6 +114,24 @@ final class Arpeggiator {
         var bpm = 120.0
         /// IN switch off: notes go straight to the instrument; the arpeggiator keeps counting in time.
         var muted: Bool? = nil
+
+        /// Switching to a mode. Entering HARP sets its starting point: 1/16T (sextuplets), 4 octaves,
+        /// LATCH on — then everything can be changed as usual.
+        mutating func select(_ m: Mode) {
+            if m == .harp && mode != .harp {
+                beforeHarp = BeforeHarp(rate: rate, octaves: octaves, latch: latch)
+                rate = 4; octaves = 4; latch = true
+            } else if m != .harp && mode == .harp, let b = beforeHarp {
+                // leaving HARP: back to the settings the other modes had
+                rate = Arpeggiator.allowedRates(for: m).contains(b.rate) ? b.rate : 3
+                octaves = b.octaves; latch = b.latch
+                beforeHarp = nil
+            }
+            mode = m
+        }
+        /// RATE / OCT / LATCH as they were before entering HARP (restored on the way out).
+        struct BeforeHarp: Codable, Equatable { var rate: Int; var octaves: Int; var latch: Bool }
+        var beforeHarp: BeforeHarp? = nil
 
         /// Settings saved with an earlier pattern list: find the same pattern by name.
         mutating func migrate() {
@@ -398,17 +425,25 @@ final class Arpeggiator {
         if level <= 0 { return }
         if s.muted == true { if s.mode != .chord { seqIndex += 1 }; return }   // bypassed: keep counting, play nothing
         let offset = max(0, Int(time - start))
-        let off = time + s.gate * sps
         var notes: [(note: UInt8, vel: UInt8)]
         if s.mode == .chord {
             notes = active
         } else {
             let seq = sequence(active)
             guard !seq.isEmpty else { return }
-            let pick = s.mode == .random ? seq[Int.random(in: 0..<seq.count)] : seq[seqIndex % seq.count]
+            let i = seqIndex % seq.count
+            var pick = s.mode == .random ? seq[Int.random(in: 0..<seq.count)] : seq[i]
+            if s.mode == .harp {
+                // harp dynamics: swell on the way up, peak on the top string, fade on the way down
+                let n = seq.count, peak = max(1, (n + 2) / 2 - 1)
+                let x = i <= peak ? Double(i) / Double(peak) : Double(n - i) / Double(max(1, n - peak))
+                pick.vel = UInt8(max(1, min(127, (Double(pick.vel) * (0.55 + 0.45 * x)).rounded())))
+            }
             seqIndex += 1
             notes = [pick]
         }
+        // HARP: strings keep ringing under the next ones
+        let off = s.mode == .harp ? time + s.gate * Arpeggiator.harpRingSteps * sps : time + s.gate * sps
         for n in notes {
             if sounding[Int(n.note)] {
                 send(0x80, n.note, 0, offset)
@@ -421,6 +456,7 @@ final class Arpeggiator {
     }
 
     private func sequence(_ active: [(note: UInt8, vel: UInt8)]) -> [(note: UInt8, vel: UInt8)] {
+        if s.mode == .harp { return Arpeggiator.harpArpeggio(active, octaves: s.octaves) }
         var base = active
         if s.mode == .up || s.mode == .upDown || s.mode == .random { base.sort { $0.note < $1.note } }
         if s.mode == .down { base.sort { $0.note > $1.note } }
@@ -431,6 +467,24 @@ final class Arpeggiator {
         }
         if s.mode == .upDown && seq.count > 2 { seq += seq.dropFirst().dropLast().reversed() }
         return seq
+    }
+
+    /// HARP: the chord as a harpist writes it in an orchestral score. Open fifth in the bass
+    /// (root, 5th), then the chord tones in close position from the octave up, `octaves` octaves
+    /// above the lowest held note, then back down: C G | C E G | C E G | C… — only the notes you hold.
+    static func harpArpeggio(_ active: [(note: UInt8, vel: UInt8)], octaves: Int) -> [(note: UInt8, vel: UInt8)] {
+        guard let low = active.min(by: { $0.note < $1.note }) else { return [] }
+        let root = Int(low.note)
+        let pcs = Set(active.map { (Int($0.note) - root + 120) % 12 })
+        let vel = UInt8(active.map { Int($0.vel) }.max() ?? 100)
+        let top = min(127, root + 12 * max(1, octaves))
+        var notes = [root]
+        if pcs.contains(7), root + 7 <= top { notes.append(root + 7) }   // open fifth in the bass
+        if root + 12 <= top {
+            for n in (root + 12)...top where pcs.contains((n - root) % 12) { notes.append(n) }
+        }
+        let up = notes.map { (note: UInt8($0), vel: vel) }
+        return up.count > 2 ? up + up.dropFirst().dropLast().reversed() : up
     }
 
     private func flushOffs(before t: Double, start: Double, send: (UInt8, UInt8, UInt8, Int) -> Void) {

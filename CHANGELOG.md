@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.3 — 2026-12-06
+- **macOS 11 Big Sur supported**, on Intel and Apple Silicon (1.2.2 needed macOS 12, or 12.3 on Intel). Nothing in AU Rack needed macOS 12: the limit came from the build tools. `build.sh` now targets macOS 11.0 (`MIN_MACOS` to change it); built with Xcode, the Intel slice gets Apple's Swift back-deployment library. With the Command Line Tools alone, the Intel slice stays at macOS 12.3, with a warning.
+- **New ARP mode HARP**: orchestral harp arpeggios. The held chord is spread as a harpist writes it — open fifth in the bass, then the chord tones in close position up OCT octaves — and played up and back down, strings ringing under each other (GATE sets how long: 8 steps at 100 %), velocity swelling on the way up. Choosing HARP sets RATE 1/16T, OCT 4 and LATCH on; leaving it brings back the RATE, OCT and LATCH you had before.
+- New Session starts the DRUMS on 4/4 (kick only) instead of 4/4+HAT.
+- The master tempo is remembered from one launch to the next (120 BPM on first launch); sessions keep their own.
+- **Fixed (Retro theme): the lowest HEADROOM LED (24) stayed lit in silence.** It now lights only when the signal reaches −24 dBFS.
+
 ## 1.2.2 — 2026-12-05
 - **Fixed: switching the audio output while playing could leave the new device silent and drop a held sustain pedal** (e.g. MacBook speakers → MOTU M4 with a latched arpeggio and the pedal down). A switch fires several system events in a row; AU Rack restarted on each one while the device was still coming up. It now waits for the switch to settle (250 ms) and does one clean restart, checks that the output clock is really running (and restarts again if not), and no longer sends "sustain off" on an output switch. Held pedals and wheels are sent again 150 ms, 600 ms and 1.5 s after the restart.
 - **Fixed: changing the instrument stopped a latched arpeggio** while the drums kept playing. The latched chord (and a held sustain pedal) now carries over to the new instrument, on the same grid. Removing the instrument clears the ARP and now also mutes the DRUMS (IN off, pattern kept); ⌘Z brings back the instrument and the drums together.

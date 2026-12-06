@@ -27,10 +27,11 @@ enum ArpMenus {
 
     static func mode(_ s: S, _ apply: @escaping (S) -> Void) -> NSMenu {
         let m = menu()
-        for mode in Arpeggiator.Mode.allCases {
+        for mode in Arpeggiator.Mode.displayOrder {
             if mode == .chord { m.addItem(.separator()) }
-            m.addItem(BlockMenuItem(mode.label + (mode == .chord ? "  —  " + L("trance gate") : ""), checked: s.mode == mode) {
-                var n = s; n.mode = mode; apply(n)
+            let note = mode == .chord ? "  —  " + L("trance gate") : ""
+            m.addItem(BlockMenuItem(mode.label + note, checked: s.mode == mode) {
+                var n = s; n.select(mode); apply(n)
             })
         }
         return m
@@ -75,7 +76,7 @@ enum ArpMenus {
     static func gate(_ s: S, _ apply: @escaping (S) -> Void) -> NSMenu {
         let m = menu()
         for g in Arpeggiator.gatePresets {
-            m.addItem(BlockMenuItem(Arpeggiator.gateDescription(g, rate: s.rate, bpm: s.bpm), checked: abs(s.gate - g) < 0.01) {
+            m.addItem(BlockMenuItem(Arpeggiator.gateDescription(g, rate: s.rate, bpm: s.bpm, mode: s.mode), checked: abs(s.gate - g) < 0.01) {
                 var n = s; n.gate = g; apply(n)
             })
         }
@@ -399,8 +400,13 @@ final class ArpUnitView: NSView {
         gateK.defaultValue = (0.5 - 0.05) / 0.95
         swingK.defaultValue = 0
 
-        let modes = Arpeggiator.Mode.allCases.count
-        modeR.onStep = { [weak self] d in self?.edit { $0.mode = Arpeggiator.Mode(rawValue: ($0.mode.rawValue + d + modes) % modes)! } }
+        let order = Arpeggiator.Mode.displayOrder
+        modeR.onStep = { [weak self] d in
+            self?.edit {
+                let i = order.firstIndex(of: $0.mode) ?? 0
+                $0.select(order[(i + d + order.count) % order.count])
+            }
+        }
         modeR.onReset = { [weak self] in self?.edit { $0.mode = .up } }
         let pats = Arpeggiator.patterns.count
         patternD.onStep = { [weak self] d in self?.edit { $0.pattern = ($0.pattern + d + pats) % pats } }
@@ -468,7 +474,7 @@ final class ArpUnitView: NSView {
         octR.toolTip = settings.mode == .chord ? L("Octaves are not used in CHORD mode") : nil
         gateK.value = CGFloat((settings.gate - 0.05) / 0.95)
         swingK.value = CGFloat(settings.swing)
-        gateK.toolTip = "Gate " + Arpeggiator.gateDescription(settings.gate, rate: settings.rate, bpm: settings.bpm)
+        gateK.toolTip = "Gate " + Arpeggiator.gateDescription(settings.gate, rate: settings.rate, bpm: settings.bpm, mode: settings.mode)
         swingK.toolTip = LF("Swing %ld %%", Int((settings.swing * 100).rounded()))
         latchB.primary = settings.latch
         latchLED.isOn = settings.latch

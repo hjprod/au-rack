@@ -1,1 +1,2 @@
 /* AU Rack — English is the development language: keys are used as-is. */
+"strings ring %.0f ms" = "strings ring %.0f ms";
