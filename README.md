@@ -29,10 +29,10 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 - **Drums.** A small built-in kick / hat / clap groove (4 patterns) on the arpeggiator's tempo, to play trance gates against.
 - **Capture.** AU Rack always keeps the last 2 minutes. Press ⌘K (or ⌃⌥⌘K from any app) when an idea comes: instrument, effects, drums and MIDI become aligned WAV and MIDI files, cut to the bar and tagged with their tempo, ready to drop in any DAW.
 - **Autostart.** When nothing plays, your first note is beat 1: arpeggio, drums, the plugins' own arpeggiators and sequencers, and the capture all start on it.
-- **Make-up advice.** A small LED on the MAKE-UP knob shows the gain that brings the instrument to −18 LUFS, a console's line level; ⌥-click to apply.
+- **Make-up advice.** A small LED on the MAKE-UP knob shows the gain that brings the instrument to −18 LUFS (perceived loudness, a working level close to line level); ⌥-click to apply.
 - **Panic.** Esc stops every note, even a plugin's own latched arpeggio.
 - **MIX knob per effect.** 100 % = series; lower values run the effect in parallel with the dry signal (parallel compression, saturation…), with automatic latency compensation.
-- **Plugin windows.** Plugins open in their own UI (AUv3, then AUv2 Cocoa, then the generic Apple view), at their own size. AU Rack never stretches a plugin (a source of missed clicks); a plugin that offers several sizes resizes itself and the window follows.
+- **Plugin windows.** Plugins open in their own UI (AUv3, then AUv2 Cocoa, then the generic Apple view), at their own size. A plugin that offers several sizes resizes itself and the window follows.
 - **Fast plugin picker.** It has a search field with instant filtering, arrow-key navigation and Return to load.
 - **Emulation search.** Find plugins by the gear they emulate ("virus" → OsTIrus, "303" → Phoscyon).
 - **Semantic search.** Type `phaser`, `reverb`, `tape` or `vocal` to find every matching plugin, even when its name says nothing. It relies on:
@@ -110,12 +110,12 @@ AU Rack charge un synthé logiciel (AUv2 ou AUv3), y ajoute autant d'effets AU q
 - **Batterie.** Un petit rythme intégré kick / charley / clap (4 patterns) au tempo de l'arpégiateur, pour jouer les trance gates sur un kick.
 - **Capture.** AU Rack garde toujours les 2 dernières minutes. ⌘K (ou ⌃⌥⌘K depuis n'importe quelle app) quand une idée vient : instrument, effets, batterie et MIDI deviennent des fichiers WAV et MIDI alignés, calés sur la mesure et marqués de leur tempo, prêts à glisser dans n'importe quel DAW.
 - **Autostart.** Quand rien ne joue, votre première note est le temps 1 : arpège, batterie, arpégiateurs et séquenceurs des plugins, et capture partent dessus.
-- **Conseil de make-up.** Une petite LED sur le potard MAKE-UP indique le gain qui amène l'instrument à −18 LUFS, le niveau ligne d'une console ; ⌥-clic pour l'appliquer.
+- **Conseil de make-up.** Une petite LED sur le potard MAKE-UP indique le gain qui amène l'instrument à −18 LUFS (volume perçu, un niveau de travail proche du niveau ligne) ; ⌥-clic pour l'appliquer.
 - **Panique.** Échap coupe toutes les notes, même l'arpège en latch d'un plugin.
 - **Recherche par émulation.** « virus » trouve OsTIrus, « 303 » trouve Phoscyon.
 - **Bouton MIX par effet.** À 100 % l'effet est en série ; en dessous, il passe en parallèle avec le son direct (compression parallèle, saturation…), avec compensation automatique de la latence.
 - **Un instrument et des effets en nombre illimité.** Les effets se réordonnent par glisser-déposer. Le bypass **IN** se fait côté hôte, donc il est fiable avec tous les plugins.
-- **Fenêtres plugin.** L'interface native de chaque plugin s'affiche à sa propre taille. AU Rack n'étire jamais un plugin (source de clics décalés) ; un plugin qui propose plusieurs tailles se redimensionne lui-même et la fenêtre suit.
+- **Fenêtres plugin.** L'interface native de chaque plugin s'affiche à sa propre taille. Un plugin qui propose plusieurs tailles se redimensionne lui-même et la fenêtre suit.
 - **Recherche sémantique.** En tapant `phaser`, `reverb` ou `tape`, vous trouvez tous les plugins concernés, même si leur nom ne le dit pas. Vous pouvez exporter votre liste de plugins, la faire catégoriser par une IA, puis réimporter le résultat.
 - **MIDI.** Vous choisissez les sources et le canal (omni ou 1 à 16). Le clavier de l'ordinateur joue aussi des notes, en AZERTY comme en QWERTY.
 - **Sessions.** Les fichiers `.aurack` conservent l'état des plugins, l'ordre de la chaîne et les bypass.

@@ -5,9 +5,11 @@ import Foundation
 /// make-up gain. The advice is the make-up that brings it to the target: every session then comes
 /// out at the same loudness.
 ///
-/// Target −18 LUFS: the level of a console's line input calibrated as studios and broadcasters do
-/// (0 VU = −18 dBFS, EBU R68). It leaves 18 dB above the average for peaks, so the 0 dBFS limiter
-/// stays out of the way, and a capture dropped into a DAW sits at a mixing level.
+/// Target −18 LUFS: perceived loudness, not a dBFS level. BS.1770 is calibrated so that a stereo
+/// 1 kHz sine at −18 dBFS (the EBU R68 alignment level, 0 VU) reads −18 LUFS; on real sounds the
+/// K-weighting makes bright timbres read louder and dark ones softer, so the RMS level in dBFS
+/// sits within a few dB of −18. That leaves room above the average for peaks, so the 0 dBFS
+/// limiter stays out of the way, and a capture dropped into a DAW sits at a mixing level.
 ///
 /// Fed from the main thread with what the capture ring recorded since the last call (no work on
 /// the audio thread). Silence and pauses do not count (gates), so stopping to think does not
