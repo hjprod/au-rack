@@ -18,6 +18,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let stack = RackStackView()
     private let scroll = NSScrollView()
     private let footer = RackFooterView()
+    /// CAPTURE: files being written (a second click meanwhile is ignored).
+    private var capturing = false
+    /// CAPTURE waiting for a reverb tail to fade.
+    private var tailTimer: Timer?
+    private var tailFrom: Int?
     private var meterTimer: Timer?
     private var volumeBeforeMute: Float?
     /// Called when the rack window is closed (the app moves to the menu bar).
@@ -33,7 +38,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let blackKeys: [UInt16: Int] = [13: 1, 14: 3, 17: 6, 16: 8, 32: 10, 31: 13, 35: 15]
 
     init() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 740),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainWindowController.defaultWidth, height: 740),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.title = "AU Rack"
@@ -55,17 +60,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         installKeyboard()
         startMeters()
         refresh()
-        w.center()
-        w.setFrameAutosaveName("AURackMainWindow")   // remembers size and position
+        // always opens at its default size, centred on screen (nothing remembered: simple, predictable)
+        var f = w.frame
+        f.size.width = Self.defaultWidth
+        w.setFrame(f, display: false)
         fitToScreen()
         // final size computed before the window appears: it opens directly at its size
         zoom.layoutSubtreeIfNeeded()
         stack.relayout()
         fitHeight(rackContent: stack.lastContentHeight)
+        w.center()
     }
 
     /// Keeps the rack inside the visible area of its screen (small laptop screens, unplugged display…).
-    static let rackWidth: CGFloat = ZoomView.designWidth
+    /// Size the window opens at: the rack drawn 12 % larger than its design size (easier to read).
+    static let defaultWidth: CGFloat = (ZoomView.designWidth * 1.12).rounded()
 
     /// Window height that shows the whole rack at a given window width (scaled rack), within the screen.
     private func rackHeight(forWidth width: CGFloat) -> CGFloat {
@@ -75,19 +84,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return min(max(wanted, window?.minSize.height ?? 300), vis)
     }
 
-    /// The rack's content changed (effect added, ARP / DRUMS shown…): the window follows it.
-    /// The top edge stays where it is.
+    /// The rack's content changed (effect added, ARP / DRUMS shown…): the window follows it and is
+    /// centred on screen again.
+    /// The macOS placement (launch, session opened, size changed): centred across, a little above
+    /// the middle — where a new window opens.
+    private func centreOnScreen() { window?.center() }
+
     private func fitHeight(rackContent: CGFloat) {
         guard rackContent > 0 else { return }
         rackContentHeight = rackContent
-        guard let w = window, let vis = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+        guard let w = window else { return }
         var f = w.frame
         let h = rackHeight(forWidth: f.width)
         guard abs(f.height - h) > 0.5 else { return }
-        f.origin.y = f.maxY - h
         f.size.height = h
-        if f.minY < vis.minY { f.origin.y = vis.minY }
         w.setFrame(f, display: w.isVisible, animate: false)
+        w.center()                                                 // the macOS placement, as at launch
     }
 
     /// Which edge drives the scale during one live resize, chosen once at the start: switching
@@ -206,6 +218,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Effects
         stack.addPlate.onAdd = { [weak self] in self?.showEffectMenu(nil) }
         stack.addPlate.gainK.onChange = { [weak self] v in self?.setMakeupUndoable(Float(v) * 36 - 12) }
+        stack.addPlate.gainK.onOptionClick = { [weak self] in self?.applyMakeupAdvice() }
+        loudnessTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateLoudness() }
         stack.onMove = { [weak self] from, to in
             self?.moveEffectUndoable(from: from, to: to)
             self?.setStatus(LF("Effect moved to slot %ld.", to + 1))
@@ -215,6 +229,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         footer.newB.onClick = { [weak self] in self?.newSession(nil) }
         footer.openB.onClick = { [weak self] in self?.openSession(nil) }
         footer.saveB.onClick = { [weak self] in self?.saveSession(nil) }
+        footer.statusMenu = { [weak self] in self?.captureMenu() ?? NSMenu() }
         updateKeyboardHint()
     }
 
@@ -233,6 +248,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let inst = rack.instrument {
             stack.instrument.maker = inst.manufacturer
             stack.instrument.name = inst.name
+            stack.instrument.screwSalt = inst.screwSalt
         } else {
             stack.instrument.maker = ""
             stack.instrument.name = nil
@@ -245,6 +261,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let acc = Rack.accent(for: slot.categoryIDs)
             v.index = i
             v.name = slot.name
+            v.screwSalt = slot.screwSalt
             v.maker = slot.manufacturer
             v.category = acc.label
             v.accent = Rack.customColor(slot.component).map { Rack.hex($0) } ?? acc.color
@@ -307,6 +324,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func setStatus(_ s: String) { footer.status = s }
+    func showStatus(_ s: String) { setStatus(s) }
 
     // MARK: - DSP load (second line of the display, refreshed twice a second)
 
@@ -604,6 +622,57 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         setStatus(LF("Make-up gain: %@", String(format: "%+.1f dB", db)))
     }
 
+    // MARK: MAKE-UP advice (−18 LUFS)
+
+    private var loudness: LoudnessMeter?
+    private var loudnessRead = 0
+    private var loudnessTimer: Timer?
+
+    /// Every second: the new "Instrument + FX" audio measured, the advice dot and tooltip updated.
+    private func updateLoudness() {
+        let cap = rack.capture
+        let sr = cap.sampleRate
+        guard sr > 0 else { return }
+        let pos = cap.position
+        if loudness?.sampleRate != sr || pos < loudnessRead {          // new rate / timeline: start over
+            loudness = LoudnessMeter(sampleRate: sr)
+            loudnessRead = pos
+        }
+        guard let meter = loudness else { return }
+        if let chunk = cap.fxSince(loudnessRead, maxFrames: Int(sr * 10)) {
+            meter.feed(l: chunk.l, r: chunk.r, gainDB: rack.makeupDB)
+            loudnessRead = chunk.end
+        }
+        let knob = stack.addPlate.gainK
+        if let advice = meter.advice, let needed = meter.needed, let lufs = meter.loudness {
+            knob.suggested = CGFloat((advice + 12) / 36)
+            knob.suggestedBeyond = abs(needed - advice) > 0.05
+            knob.toolTip = knob.suggestedBeyond
+                ? LF("Instrument + effects: %.1f LUFS (last minute, before make-up)\n−18 LUFS needs %+.1f dB, beyond the knob: adjust the instrument's own volume · ⌥-click: %+.1f dB",
+                     lufs, Double(needed), Double(advice))
+                : LF("Instrument + effects: %.1f LUFS (last minute, before make-up)\nFor −18 LUFS: %+.1f dB · ⌥-click: apply",
+                     lufs, Double(advice))
+        } else {
+            knob.suggested = nil
+            knob.suggestedBeyond = false
+            knob.toolTip = L("Make-up advice: play for a few seconds (target −18 LUFS)")
+        }
+    }
+
+    private func applyMakeupAdvice() {
+        guard let advice = loudness?.advice else {
+            setStatus(L("Make-up advice: play for a few seconds (target −18 LUFS)")); return
+        }
+        setMakeupUndoable(advice)
+        syncMakeupUI()
+        if let needed = loudness?.needed, abs(needed - advice) > 0.05 {
+            setStatus(LF("Make-up set to %+.1f dB, the knob's limit: −18 LUFS needs %+.1f dB, adjust the instrument's own volume.",
+                         Double(advice), Double(needed)))
+        } else {
+            setStatus(LF("Make-up set to %+.1f dB (−18 LUFS).", Double(advice)))
+        }
+    }
+
     func syncMakeupUI() {
         stack.addPlate.gainK.value = CGFloat((rack.makeupDB + 12) / 36)
         stack.addPlate.setGain(rack.makeupDB)
@@ -666,11 +735,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - AI categories (export / import)
 
     @objc func exportPluginList(_ sender: Any?) {
-        guard let w = window else { return }
+        guard window != nil else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = L("AU Rack - plugin list.txt")
         panel.allowedContentTypes = [.plainText]
-        panel.beginSheetModal(for: w) { [weak self] resp in
+        panel.begin { [weak self] resp in
             guard let self, resp == .OK, let url = panel.url else { return }
             var lines = [
                 "# AU Rack — plugin list",
@@ -703,11 +772,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func importCategories(_ sender: Any?) {
-        guard let w = window else { return }
+        guard window != nil else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.message = L("Choose the categories.json file generated by Claude")
-        panel.beginSheetModal(for: w) { [weak self] resp in
+        panel.begin { [weak self] resp in
             guard let self, resp == .OK, let url = panel.url else { return }
             do {
                 let r = try PluginCategories.importUserFile(from: url)
@@ -760,11 +829,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func closeEditor(for slot: Slot) {
-        pluginWindows[ObjectIdentifier(slot)]?.close()
+        pluginWindows[ObjectIdentifier(slot)]?.destroy()
     }
 
     private func closeAllEditors() {
-        for wc in pluginWindows.values { wc.close() }
+        for wc in pluginWindows.values { wc.destroy() }
         pluginWindows.removeAll()
     }
 
@@ -796,7 +865,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// (Return + Replace overwrites, a new name makes a new session). Kept read-only as far as macOS
     /// allows: no new folders, no tags — sessions are managed from File ▸ Sessions.
     @objc func saveSession(_ sender: Any?) {
-        guard let w = window else { return }
+        guard window != nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [sessionType]
         panel.directoryURL = sessionURL?.deletingLastPathComponent() ?? SessionLibrary.folder
@@ -805,7 +874,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         panel.canSelectHiddenExtension = false
         panel.canCreateDirectories = false
         panel.showsTagField = false
-        panel.beginSheetModal(for: w) { [weak self] resp in
+        panel.begin { [weak self] resp in
             guard let self, resp == .OK, let url = panel.url else { return }
             self.writeSession(to: url)
         }
@@ -894,14 +963,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func chooseLibraryFolder() {
-        guard let w = window else { return }
+        guard window != nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.directoryURL = SessionLibrary.folder
         panel.prompt = L("Choose")
-        panel.beginSheetModal(for: w) { [weak self] resp in
+        panel.begin { [weak self] resp in
             guard resp == .OK, let url = panel.url else { return }
             SessionLibrary.setFolder(url)
             self?.setStatus(LF("Session library: %@", url.lastPathComponent))
@@ -921,13 +990,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func openSession(_ sender: Any?) {
-        guard let w = window else { return }
+        guard window != nil else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [sessionType, .json]
         panel.directoryURL = sessionURL?.deletingLastPathComponent() ?? SessionLibrary.folder   // the library
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
-        panel.beginSheetModal(for: w) { [weak self] resp in
+        panel.begin { [weak self] resp in
             guard let self, resp == .OK, let url = panel.url else { return }
             self.loadSession(url)
         }
@@ -936,12 +1005,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func loadSession(_ url: URL, completion: (() -> Void)? = nil) {
         do {
             var session = try JSONDecoder().decode(RackSession.self, from: Data(contentsOf: url))
-            // Effects come back IN or bypassed as saved; ARP is never recalled muted.
+            // Effects come back IN or bypassed as saved; ARP is never recalled muted. DRUMS come back as
+            // saved: on, they wait for the first note (AUTOSTART), so nothing starts on its own.
             session.arp?.muted = nil
-            // drums never start on their own: a session saved with DRUMS comes back with the module
-            // shown but muted (one click on a groove button, IN or Space brings them in)
-            let drumsWereOn = session.drums?.enabled == true
-            session.drums?.muted = drumsWereOn ? true : nil
             RecentSessions.note(url)
             sessionURL = url
             undo.removeAllActions()
@@ -950,6 +1016,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             rack.restore(session) { [weak self] failed in
                 guard let self else { return }
                 defer { completion?() }
+                self.centreOnScreen()                       // like a new session: centred
                 self.window?.title = "AU Rack — \(url.deletingPathExtension().lastPathComponent)"
                 if failed.isEmpty {
                     self.setStatus(LF("Session loaded: %@", url.lastPathComponent))
@@ -964,6 +1031,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func installKeyboard() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in
+            // Esc = PANIC, in the rack window and in any plugin's window (seen here before the plugin;
+            // it still gets the key)
+            if let self, e.type == .keyDown, e.keyCode == 53, !e.isARepeat, self.escPanics() {
+                self.panic(nil)
+                return e.window === self.window ? nil : e
+            }
             guard let self, e.window === self.window,
                   NSApp.keyWindow === self.window,
                   self.pickerPopover?.isShown != true,
@@ -977,6 +1050,32 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return self.handleKey(e) ? nil : e
         }
     }
+
+    /// Esc panics where it can mean nothing else: the rack window (no search field or picker open)
+    /// and the plugins' windows. In the plugin picker, a dialog or a text being typed, Esc stays Esc.
+    func escPanics() -> Bool {
+        guard let kw = NSApp.keyWindow else { return false }
+        if kw === window {
+            return pickerPopover?.isShown != true && !(kw.firstResponder is NSTextView)
+        }
+        return kw.windowController is PluginWindowController
+    }
+
+    @objc func panic(_ sender: Any?) {
+        for (_, n) in heldNotes { rack.sendMIDI(0x80, n, 0) }
+        heldNotes.removeAll()
+        rack.panic()
+        // shown 5 s, then the message that was there comes back (unless another one came meanwhile)
+        let msg = L("Panic: all silent. Play a note to bring the sound back.")
+        let before = footer.status == msg ? panicPrevious : footer.status
+        panicPrevious = before
+        setStatus(msg)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.footer.status == msg else { return }
+            self.setStatus(before)
+        }
+    }
+    private var panicPrevious = ""
 
     private func handleKey(_ e: NSEvent) -> Bool {
         let code = e.keyCode
@@ -1158,6 +1257,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let apply: (DrumMachine.Settings) -> Void = { [weak self] n in self?.applyDrums(n) }
         m.addItem(BlockMenuItem(L("Drums on"), checked: s.enabled) { [weak self] in self?.toggleDrums() })
         m.addItem(BlockMenuItem(L("Mute"), checked: s.muted == true) { var n = s; n.muted = n.muted == true ? nil : true; apply(n) })
+        let arp = rack.arp
+        m.addItem(BlockMenuItem(L("Autostart (first note = beat 1)"), checked: arp.autostart) { arp.autostart.toggle() })
         m.addItem(.separator())
         func sub(_ title: String, _ value: String, _ items: [(String, Bool, () -> Void)]) {
             let sm = NSMenu(); sm.autoenablesItems = false
@@ -1213,6 +1314,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // second press: bring back what the first press muted (if nothing was touched meanwhile)
         if let m = spaceMuted, !(m.arp && arpPlaying), !(m.drums && drumsPlaying), m.arp || m.drums {
             spaceMuted = nil
+            rack.disarmGroove()
             if m.arp && a.enabled { a.muted = nil; applyArp(a, quiet: true) }
             if m.drums && d.enabled { d.muted = nil; applyDrums(d) }
             setStatus(L("Groove back"))
@@ -1226,6 +1328,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             // everything was muted by hand: Space brings back whatever is switched on
             spaceMuted = nil
+            rack.disarmGroove()
             if a.enabled { a.muted = nil; applyArp(a, quiet: true) }
             if d.enabled { d.muted = nil; applyDrums(d) }
             setStatus(L("Groove back"))
@@ -1274,6 +1377,133 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 }
 
 extension MainWindowController: NSMenuItemValidation {
+    // MARK: - Capture
+
+    /// The last 2 minutes (or less) → files in ~/Music/AU Rack/Captures. Copied now, written in the background.
+    /// ⌘K. If a reverb or delay tail still rings, the capture waits for it to die out (checked every
+    /// 100 ms, at most 15 s), so it is not cut. A note played meanwhile ends the wait — the capture
+    /// stops just before that note. ⌘K again while waiting: capture at once.
+    @objc func captureNow(_ sender: Any?) {
+        guard !capturing else { return }
+        if let t = tailTimer { t.invalidate(); tailTimer = nil; finishCapture(from: tailFrom, endAt: nil); return }
+        let rec = rack.capture
+        let window = Int(0.1 * rec.sampleRate)
+        let gate = rec.tailGate()
+        guard rec.tailPeak(frames: window) > gate else { finishCapture(from: nil, endAt: nil); return }
+        // the 2 minutes are those before ⌘K, whatever the wait
+        tailFrom = rec.position - Int(CaptureRecorder.seconds * rec.sampleRate)
+        setStatus(L("Capture: waiting for the tail to fade…"))
+        let noteBefore = rec.lastNoteOn
+        let started = Date()
+        var quiet = 0
+        tailTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            let note = rec.lastNoteOn
+            if note != noteBefore {                                   // playing again: stop before it
+                t.invalidate(); self.tailTimer = nil; self.finishCapture(from: self.tailFrom, endAt: note); return
+            }
+            quiet = rec.tailPeak(frames: window) <= gate ? quiet + 1 : 0
+            if quiet >= 2 || Date().timeIntervalSince(started) > 15 {
+                t.invalidate(); self.tailTimer = nil; self.finishCapture(from: self.tailFrom, endAt: nil)
+            }
+        }
+    }
+
+    private func finishCapture(from: Int?, endAt: Int?) {
+        guard !capturing else { return }
+        let tracks = CaptureRecorder.selectedTracks
+        guard let snap = rack.capture.snapshot(Set(tracks), fxLatency: rack.fxChainLatencyFrames, from: from, endAt: endAt) else {
+            setStatus(L("Nothing to capture yet."))
+            return
+        }
+        capturing = true
+        let name = rack.instrument?.name ?? ""
+        let bpm = rack.arp.settings.bpm
+        let sr = snap.sampleRate
+        let onBar = CaptureRecorder.startOnBar
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result { try CaptureRecorder.write(snap, tracks: tracks, instrumentName: name, bpm: bpm, onBar: onBar) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.capturing = false
+                switch result {
+                case .success(let w) where w.files.isEmpty:
+                    self.setStatus(L("Captured: nothing was played."))
+                case .success(let w):
+                    UserDefaults.standard.set(w.files[0].deletingLastPathComponent().path, forKey: "capture.lastFolder")
+                    NotificationCenter.default.post(name: .auRackCaptured, object: nil)
+                    let secs = Int((Double(w.frames) / sr).rounded())
+                    let dur = String(format: "%d:%02d", secs / 60, secs % 60)
+                    self.setStatus(w.files.count == 1 ? LF("Captured: %@ · 1 file", dur)
+                                                      : LF("Captured: %@ · %ld files", dur, w.files.count))
+                case .failure(let e):
+                    self.setStatus(LF("Error: %@", e.localizedDescription))
+                }
+            }
+        }
+    }
+
+    /// The last capture's folder, its files selected (ready to drag into Logic); else the captures folder.
+    @objc func showCaptures(_ sender: Any?) {
+        let fm = FileManager.default
+        if let path = UserDefaults.standard.string(forKey: "capture.lastFolder"),
+           let files = try? fm.contentsOfDirectory(at: URL(fileURLWithPath: path, isDirectory: true),
+                                                   includingPropertiesForKeys: nil, options: .skipsHiddenFiles),
+           !files.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(files.sorted { $0.lastPathComponent < $1.lastPathComponent })
+            return
+        }
+        let url = CaptureRecorder.folder
+        try? fm.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Turns a track on / off (at least one stays on). Returns its state afterwards.
+    private func setCaptureTrack(_ track: CaptureRecorder.Track, on: Bool) -> Bool {
+        var sel = CaptureRecorder.selectedTracks
+        if on {
+            if !sel.contains(track) { sel.append(track) }
+        } else if let i = sel.firstIndex(of: track) {
+            guard sel.count > 1 else { return true }
+            sel.remove(at: i)
+        }
+        CaptureRecorder.selectedTracks = CaptureRecorder.Track.allCases.filter { sel.contains($0) }
+        return on
+    }
+
+    /// Right-click on the message display (and File menu): what to keep, capture, show the folder.
+    func captureMenu(includeCapture: Bool = true) -> NSMenu {
+        let m = NSMenu()
+        m.autoenablesItems = false
+        let sel = CaptureRecorder.selectedTracks
+        // check boxes inside the menu: ticking one leaves the menu open
+        for t in CaptureRecorder.Track.allCases {
+            let it = NSMenuItem(title: t.menuTitle, action: nil, keyEquivalent: "")
+            it.view = MenuCheckboxView(title: t.menuTitle, on: sel.contains(t)) { [weak self] on in
+                self?.setCaptureTrack(t, on: on) ?? on
+            }
+            m.addItem(it)
+        }
+        m.addItem(.separator())
+        // (AUTOSTART is the groove's business: in the DRUMS and ARP tempo menus, not here)
+        let bar = NSMenuItem(title: L("Files Aligned to the Bar"), action: nil, keyEquivalent: "")
+        bar.view = MenuCheckboxView(title: L("Files Aligned to the Bar"), on: CaptureRecorder.startOnBar) { on in
+            CaptureRecorder.startOnBar = on
+            return on
+        }
+        m.addItem(bar)
+        if includeCapture {
+            m.addItem(.separator())
+            let now = NSMenuItem(title: L("Capture Now"), action: #selector(captureNow(_:)), keyEquivalent: "k")
+            now.target = self
+            m.addItem(now)
+            let show = NSMenuItem(title: L("Show Last Capture in Finder"), action: #selector(showCaptures(_:)), keyEquivalent: "K")
+            show.target = self                            // ⇧⌘K
+            m.addItem(show)
+        }
+        return m
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(setThemeModern(_:)) { menuItem.state = Rack.theme == .modern ? .on : .off }
         if menuItem.action == #selector(setThemeVintage(_:)) { menuItem.state = Rack.theme == .vintage ? .on : .off }
@@ -1314,5 +1544,31 @@ final class ZoomView: NSView {
         header?.frame = NSRect(x: 0, y: top, width: w, height: hh)
         footer?.frame = NSRect(x: 0, y: h - fh, width: w, height: fh)
         scroll?.frame = NSRect(x: 0, y: top + hh, width: w, height: max(0, h - fh - top - hh))
+    }
+}
+
+
+/// A check box living in a menu: clicking it does not close the menu (CAPTURE tracks).
+final class MenuCheckboxView: NSView {
+    private let box: NSButton
+    private let toggle: (Bool) -> Bool
+
+    init(title: String, on: Bool, toggle: @escaping (Bool) -> Bool) {
+        self.toggle = toggle
+        box = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+        box.font = NSFont.menuFont(ofSize: 0)
+        box.state = on ? .on : .off
+        box.sizeToFit()
+        super.init(frame: NSRect(x: 0, y: 0, width: max(230, box.frame.width + 34), height: 24))
+        box.target = self
+        box.action = #selector(clicked)
+        box.frame.origin = NSPoint(x: 14, y: (bounds.height - box.frame.height) / 2)
+        addSubview(box)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func clicked() {
+        box.state = toggle(box.state == .on) ? .on : .off
     }
 }

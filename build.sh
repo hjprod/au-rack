@@ -11,6 +11,8 @@ echo "→ Compiling ($ARCHS)…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 TMP="$(mktemp -d)"
+ICONSET_ROOT=""
+trap 'rm -rf "$TMP" ${ICONSET_ROOT:+"$ICONSET_ROOT"}' EXIT   # temp files removed even if a step fails
 SLICES=()
 for A in $ARCHS; do
   # Minimum macOS: 11.0 by default (MIN_MACOS=12.0 ./build.sh to change it).
@@ -46,7 +48,7 @@ cp Info.plist "$APP/Contents/Info.plist"
 cp -R Resources/*.lproj "$APP/Contents/Resources/"
 # Icon: generated with Apple's tools from the 1024 px PNG
 if [[ -f Resources/icon_1024.png ]] && command -v iconutil >/dev/null; then
-  ICONSET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$ICONSET"
+  ICONSET_ROOT="$(mktemp -d)"; ICONSET="$ICONSET_ROOT/AppIcon.iconset"; mkdir -p "$ICONSET"
   for s in 16 32 128 256 512; do
     sips -z $s $s Resources/icon_1024.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
     d=$((s*2)); sips -z $d $d Resources/icon_1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null

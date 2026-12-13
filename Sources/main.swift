@@ -1,6 +1,8 @@
 import AppKit
+import Carbon.HIToolbox
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+
     private var mainController: MainWindowController!
     private var statusItem: NSStatusItem?
     /// Keeps macOS from napping/throttling the app (and the plugins' worker threads)
@@ -24,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mainController = MainWindowController()
         mainController.onClose = { [weak self] in self?.hideToMenuBar() }
         setupStatusItem()
+        registerCaptureHotKey()
         // Launched by a session (Dock / Finder / recent): load it first, show the window once it is
         // ready — no empty default rack before it. Decided on the next run-loop turn, so a session
         // that arrives just after launch is caught too.
@@ -45,6 +48,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for url in RecentSessions.urls.reversed() { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
     }
 
+    // MARK: - Global capture shortcut
+
+    /// ⌃⌥⌘K captures from anywhere while AU Rack runs (another app in front, rack window closed).
+    /// A Carbon hot key: no Accessibility permission. Gone when AU Rack quits. If another utility
+    /// already holds it, the display says so (⌘K in AU Rack and the click still work).
+    private var hotKeyRef: EventHotKeyRef?
+    private func registerCaptureHotKey() {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, user in
+            guard let user else { return noErr }
+            let me = Unmanaged<AppDelegate>.fromOpaque(user).takeUnretainedValue()
+            DispatchQueue.main.async { me.mainController.captureNow(nil) }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        let id = EventHotKeyID(signature: OSType(0x4155_524B), id: 1)          // 'AURK'
+        let st = RegisterEventHotKey(UInt32(kVK_ANSI_K), UInt32(cmdKey | optionKey | controlKey), id,
+                                     GetApplicationEventTarget(), 0, &hotKeyRef)
+        if st != noErr {
+            NSLog("AURack: ⌃⌥⌘K already taken (\(st))")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.mainController.showStatus(L("⌃⌥⌘K is taken by another app: capture with ⌘K or a click here"))
+            }
+        }
+    }
+
     // MARK: - Menu bar
 
     private func setupStatusItem() {
@@ -60,6 +88,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        NotificationCenter.default.addObserver(forName: .auRackCaptured, object: nil, queue: .main) { [weak self] _ in
+            self?.flashCaptured()
+        }
+    }
+
+    /// CAPTURE done: the menu-bar icon becomes a check mark for 4 s — the only sign when the
+    /// rack window is closed (no sound, nothing else).
+    private var flashID = 0
+    private var normalStatusImage: NSImage?
+    private func flashCaptured() {
+        guard let button = statusItem?.button else { return }
+        if normalStatusImage == nil { normalStatusImage = button.image }
+        flashID += 1
+        let id = flashID
+        if let check = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: "AU Rack") {
+            check.isTemplate = true
+            button.image = check
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, self.flashID == id else { return }
+            self.statusItem?.button?.image = self.normalStatusImage
+        }
     }
 
     /// Rack window closed: no Dock icon, the app lives in the menu bar.
@@ -80,6 +130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func statusToggleMute(_ sender: Any?) { mainController.toggleMute() }
+    @objc private func captureNow(_ sender: Any?) { mainController.captureNow(nil) }
+    @objc private func showLastCapture(_ sender: Any?) { mainController.showCaptures(nil) }
+    @objc private func panic(_ sender: Any?) { mainController.panic(nil) }
+    /// File ▸ Capture submenu (filled when opened, like the menu-bar menu).
+    private var captureOptionsMenu: NSMenu?
 
     /// About panel without the build number: "Version 1.2.0" instead of "Version 1.2.0 (15)".
     @objc private func showAbout(_ sender: Any?) {
@@ -94,6 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === captureOptionsMenu {
+            menu.removeAllItems()
+            for it in mainController.captureMenu(includeCapture: false).items { it.menu?.removeItem(it); menu.addItem(it) }
+            return
+        }
         menu.removeAllItems()
         let title = NSMenuItem(title: "AU Rack", action: nil, keyEquivalent: "")
         title.isEnabled = false
@@ -155,6 +215,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mute.target = self
         mute.state = mainController.isMuted ? .on : .off
         menu.addItem(mute)
+        let cap = NSMenuItem(title: L("Capture Now"), action: #selector(captureNow(_:)), keyEquivalent: "k")
+        cap.target = self
+        menu.addItem(cap)
+        let showCap = NSMenuItem(title: L("Show Last Capture in Finder"), action: #selector(showLastCapture(_:)), keyEquivalent: "K")
+        showCap.target = self
+        menu.addItem(showCap)
+        let panicItem = NSMenuItem(title: L("Panic — Stop Every Note (Esc)"), action: #selector(panic(_:)), keyEquivalent: "")
+        panicItem.target = self
+        menu.addItem(panicItem)
         menu.addItem(.separator())
         let recent = NSMenuItem(title: L("Open Recent"), action: nil, keyEquivalent: "")
         let rm = NSMenu()
@@ -218,6 +287,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fileMenu.addItem(recentItem)
         fileMenu.addItem(withTitle: L("Save Session…"), action: #selector(MainWindowController.saveSession(_:)), keyEquivalent: "s")
         fileMenu.addItem(.separator())
+        // CAPTURE: works with the rack window closed too (target = the app delegate)
+        let capItem = NSMenuItem(title: L("Capture Now"), action: #selector(captureNow(_:)), keyEquivalent: "k")
+        capItem.target = self
+        fileMenu.addItem(capItem)
+        let showItem = NSMenuItem(title: L("Show Last Capture in Finder"), action: #selector(showLastCapture(_:)), keyEquivalent: "K")
+        showItem.target = self                                // ⇧⌘K
+        fileMenu.addItem(showItem)
+        let capOpts = NSMenuItem(title: L("Capture"), action: nil, keyEquivalent: "")
+        let capMenu = NSMenu(title: L("Capture"))
+        capMenu.delegate = self
+        capOpts.submenu = capMenu
+        captureOptionsMenu = capMenu
+        fileMenu.addItem(capOpts)
+        fileMenu.addItem(.separator())
+        // (Esc itself is caught by the rack's key monitor: macOS ignores Esc alone as a menu key)
+        let panicFile = NSMenuItem(title: L("Panic — Stop Every Note (Esc)"), action: #selector(panic(_:)), keyEquivalent: "")
+        panicFile.target = self
+        fileMenu.addItem(panicFile)
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: L("Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
@@ -242,10 +330,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pluginMenu.addItem(withTitle: L("Export Plugin List…"), action: #selector(MainWindowController.exportPluginList(_:)), keyEquivalent: "")
         pluginMenu.addItem(withTitle: L("Import AI Categories…"), action: #selector(MainWindowController.importCategories(_:)), keyEquivalent: "")
         pluginMenu.addItem(withTitle: L("Reset AI Categories…"), action: #selector(MainWindowController.resetCategories(_:)), keyEquivalent: "")
-        pluginMenu.addItem(.separator())
-        pluginMenu.addItem(withTitle: L("Actual Size"), action: #selector(PluginWindowController.pluginActualSize(_:)), keyEquivalent: "0")
-        pluginMenu.addItem(withTitle: L("Enlarge Plugin Interface"), action: #selector(PluginWindowController.pluginZoomIn(_:)), keyEquivalent: "+")
-        pluginMenu.addItem(withTitle: L("Shrink Plugin Interface"), action: #selector(PluginWindowController.pluginZoomOut(_:)), keyEquivalent: "-")
         pluginItem.submenu = pluginMenu
         main.addItem(pluginItem)
 

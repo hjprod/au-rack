@@ -394,28 +394,6 @@ enum Rack {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    /// Brushed metal.
-    static func drawMetal(_ r: NSRect, radius: CGFloat = 4, vertical: Bool = true) {
-        let p = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
-        NSGradient(colors: [metalDark, metalLight, metalMid, metalDark])?.draw(in: p, angle: vertical ? 0 : 90)
-        NSGraphicsContext.saveGraphicsState()
-        p.addClip()
-        hex(0xFFFFFF, 0.07).setStroke()
-        var y = r.minY + 1
-        while y < r.maxY {
-            let l = NSBezierPath()
-            l.move(to: NSPoint(x: r.minX, y: y))
-            l.line(to: NSPoint(x: r.maxX, y: y))
-            l.lineWidth = 0.5
-            l.stroke()
-            y += 2
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        hex(0x000000, 0.55).setStroke()
-        p.lineWidth = 1
-        p.stroke()
-    }
-
     /// Smoked-glass screen (modern) or recessed hardware display (studio / retro).
     static func drawLCD(_ r: NSRect, radius: CGFloat = 8) {
         if vintage {
@@ -955,6 +933,12 @@ final class KnobView: NSView {
     var color: NSColor = Rack.orange { didSet { needsDisplay = true } }
     var label = ""
     var onChange: ((CGFloat) -> Void)?
+    /// A suggested position (MAKE-UP advice): a small LED on the scale, dimmed once the knob is on it.
+    var suggested: CGFloat? { didSet { if suggested != oldValue { needsDisplay = true } } }
+    /// The suggestion lies beyond the knob's range (shown at the end stop): it never goes out.
+    var suggestedBeyond = false { didSet { if suggestedBeyond != oldValue { needsDisplay = true } } }
+    /// ⌥-click (MAKE-UP: apply the advice).
+    var onOptionClick: (() -> Void)?
     private var lastY: CGFloat = 0
 
     override var isFlipped: Bool { true }
@@ -987,9 +971,44 @@ final class KnobView: NSView {
         } else {
             drawModern(c, r, angle)
         }
+        if let s = suggested {
+            let on = !suggestedBeyond && abs(s - value) < 0.5 / 36                      // within ½ dB on MAKE-UP's 36 dB
+            drawAdviceLED(point(c, 135 + 270 * min(max(s, 0), 1), r + 1.5), on: on)
+        }
         if !label.isEmpty {
             Rack.draw(label, in: NSRect(x: 0, y: bounds.height - labelH, width: bounds.width, height: labelH),
                       Rack.attrs(Rack.font(9, .bold), Rack.textDim, align: .center, kern: 1.5))
+        }
+    }
+
+    /// The MAKE-UP advice as a tiny indicator in the theme's own style and accent colour: lit while
+    /// the knob is away from the advice, dimmed once it is on it. A glowing LED (Modern), a jewel
+    /// lamp (Studio), a flat 90s front-panel LED (Retro).
+    private func drawAdviceLED(_ pt: NSPoint, on: Bool) {
+        let lit = !on
+        let color = lit ? Rack.orange : Rack.darker(Rack.orange, 0.78)
+        if Rack.vintage && !Rack.lexicon {
+            Rack.drawJewel(pt, r: 1.9, color: Rack.orange, lit: lit)
+            return
+        }
+        let r: CGFloat = Rack.lexicon ? 2.3 : 2.4
+        let p = NSBezierPath(ovalIn: NSRect(x: pt.x - r, y: pt.y - r, width: 2 * r, height: 2 * r))
+        if Rack.lexicon {
+            Rack.hex(0x050505).setFill()
+            NSBezierPath(ovalIn: NSRect(x: pt.x - r - 1, y: pt.y - r - 1, width: 2 * r + 2, height: 2 * r + 2)).fill()
+        }
+        NSGraphicsContext.saveGraphicsState()
+        if lit { let g = NSShadow(); g.shadowColor = Rack.orange; g.shadowBlurRadius = Rack.lexicon ? 5 : 6; g.set() }
+        color.setFill(); p.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        if !Rack.lexicon {
+            if lit {
+                Rack.hex(0xFFFFFF, 0.5).setFill()                    // glint
+                NSBezierPath(ovalIn: NSRect(x: pt.x - r * 0.5, y: pt.y - r * 0.6, width: r * 0.6, height: r * 0.5)).fill()
+            }
+            Rack.hex(0x000000, 0.55).setStroke()
+            p.lineWidth = 0.8
+            p.stroke()
         }
     }
 
@@ -1252,6 +1271,7 @@ final class KnobView: NSView {
     private func stopGlide() { glideTimer?.invalidate(); glideTimer = nil }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.option), let apply = onOptionClick { apply(); return }
         if event.clickCount == 2 {
             target = nil; stopGlide()
             value = defaultValue; lastOutput = value; raw = value; onChange?(value); return

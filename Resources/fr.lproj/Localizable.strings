@@ -9,11 +9,9 @@
 "%ld instruments · %ld AU effects found" = "%ld instruments · %ld effets AU détectés";
 "%u samples  (%.1f ms)" = "%u échantillons  (%.1f ms)";
 "-- NO INSTRUMENT --" = "-- AUCUN INSTRUMENT --";
-"AI categories imported: %ld plugins classified." = "Catégories IA importées : %ld plugins classés.";
 "AU Rack - plugin list.txt" = "AU Rack - liste plugins.txt";
 "About AU Rack" = "À propos d'AU Rack";
 "Active / bypass" = "Actif / bypass";
-"Actual Size" = "Taille réelle";
 "Add Effect…" = "Ajouter un effet…";
 "Amp / Cab" = "Ampli / Cab";
 "Analog synth" = "Synthé analogique";
@@ -42,7 +40,6 @@
 "Effect moved to slot %ld." = "Effet déplacé en position %ld.";
 "Effects: %ld active of %ld" = "Effets : %ld actif(s) sur %ld";
 "Electric piano" = "Piano électrique";
-"Enlarge Plugin Interface" = "Agrandir l'interface";
 "Error" = "Erreur";
 "Error: %@" = "Erreur : %@";
 "Expected format: { \"Maker | Name\": [\"category\", …] }" = "Format attendu : { \"Fabricant | Nom\": [\"catégorie\", …] }";
@@ -56,7 +53,6 @@
 "Import AI Categories…" = "Importer les catégories IA…";
 "Instrument removed." = "Instrument retiré.";
 "Instrument: %@" = "Instrument : %@";
-"Keyboard  A→; white keys · W E T Y U O P black keys · Z/X octave · C%ld" = "Clavier  Q→M blanches · Z E T Y U O P noires · W/X octave · C%ld";
 "Limiter" = "Limiteur";
 "List exported: %@ (%ld plugins)" = "Liste exportée : %@ (%ld plugins)";
 "Load Instrument…" = "Charger un instrument…";
@@ -113,7 +109,6 @@
 "Session loaded: %@" = "Session chargée : %@";
 "Session saved: %@" = "Session enregistrée : %@";
 "Show Rack" = "Afficher le rack";
-"Shrink Plugin Interface" = "Réduire l'interface";
 "Sound muted" = "Son coupé";
 "Sound restored" = "Son rétabli";
 "Space" = "Espace";
@@ -151,7 +146,6 @@
 "Arpeggiator off" = "Arpégiateur désactivé";
 "Arpeggiator: %@ · %@ · %@%@" = "Arpégiateur : %@ · %@ · %@%@";
 "Octaves are not used in CHORD mode" = "Les octaves ne servent pas en mode CHORD";
-"Gate %ld %%" = "Gate %ld %%";
 "Swing %ld %%" = "Swing %ld %%";
 "Following the incoming MIDI clock" = "Suit l'horloge MIDI reçue";
 "Drag or scroll: 1 BPM steps (⇧ = 0.1) · double-click = 120" = "Glisser ou molette : pas de 1 BPM (⇧ = 0,1) · double-clic = 120";
@@ -190,9 +184,7 @@
 "Drums" = "Batterie";
 "Drums on" = "Batterie activée";
 "Drums off" = "Batterie désactivée";
-"Drums: %@ · %.0f BPM" = "Batterie : %@ · %.0f BPM";
 "Tempo: %.1f BPM" = "Tempo : %.1f BPM";
-"Click for the list of grooves" = "Cliquer pour la liste des rythmes";
 "Same tempo as the arpeggiator · drag or scroll: 1 BPM steps (⇧ = 0.1) · click for presets" = "Même tempo que l'arpégiateur · glisser ou molette : pas de 1 BPM (⇧ = 0,1) · clic = préréglages";
 "Kick / hat / clap groove on the arpeggiator's tempo" = "Rythme kick / charley / clap au tempo de l'arpégiateur";
 "Tune" = "Accord";
@@ -202,8 +194,6 @@
 "Groove back" = "Groove de retour";
 "Mute / unmute groove" = "Couper / remettre le groove";
 "ARP and DRUMS are off" = "ARP et DRUMS sont éteints";
-"Keyboard  A→; white keys · W E T Y U O P black keys · Z/X octave · C%ld · Space groove" = "Clavier  Q→M blanches · Z E T Y U O P noires · W/X octave · C%ld · Espace groove";
-"Drums: %@ · %.0f BPM · kick %@" = "Batterie : %@ · %.0f BPM · kick %@";
 "half-time" = "half-time";
 "reference" = "référence";
 "double-time" = "double-time";
@@ -252,27 +242,18 @@
 "Make-up gain after the last effect (−12 … +24 dB) · double-click = 0 dB" = "Gain de compensation après le dernier effet (−12 … +24 dB) · double-clic = 0 dB";
 "Output limiter (0 dBFS): lights when it is working" = "Limiteur de sortie (0 dBFS) : s'allume quand il agit";
 "Make-up gain: %@" = "Gain de compensation : %@";
-"Save" = "Enregistrer";
-"Save Session" = "Enregistrer la session";
-"Save Session As…" = "Enregistrer la session sous…";
 "Master tempo (ARP, DRUMS and the plugins' own sync) · drag or scroll: 1 BPM (⇧ = 0.1) · click for presets · double-click = 120" = "Tempo général (ARP, DRUMS et synchro des plugins) · glisser ou molette : 1 BPM (⇧ = 0,1) · clic = préréglages · double-clic = 120";
 "Kick: %@" = "Kick : %@";
 "Drums: %@ · kick %@" = "Batterie : %@ · kick %@";
 "Keys A→; · black W E T Y U O P · Z/X octave C%ld · Space groove" = "Clavier Q→M · noires Z E T Y U O P · W/X octave C%ld · Espace groove";
-"Sessions ▾" = "Sessions ▾";
 "Sessions" = "Sessions";
-"In the library “%@”." = "Dans la bibliothèque « %@ ».";
 "New session" = "Nouvelle session";
-"Replace “%@”?" = "Remplacer « %@ » ?";
-"A session with this name already exists in the library." = "Une session porte déjà ce nom dans la bibliothèque.";
-"Replace" = "Remplacer";
 "No sessions in the library yet" = "Aucune session dans la bibliothèque";
 "Rename “%@”…" = "Renommer « %@ »…";
 "Duplicate “%@”…" = "Dupliquer « %@ »…";
 "Delete “%@”…" = "Supprimer « %@ »…";
 "Show Library in Finder" = "Afficher la bibliothèque dans le Finder";
 "Change Library Folder…" = "Changer de dossier de bibliothèque…";
-"Open a Session from Elsewhere…" = "Ouvrir une session d'ailleurs…";
 "Rename “%@”" = "Renommer « %@ »";
 "Rename" = "Renommer";
 "“%@” already exists." = "« %@ » existe déjà.";
@@ -287,5 +268,37 @@
 "Session moved to the Trash: %@" = "Session mise à la Corbeille : %@";
 "Choose" = "Choisir";
 "Session library: %@" = "Bibliothèque de sessions : %@";
-"Load ▾" = "Charger ▾";
 "strings ring %.0f ms" = "cordes tenues %.0f ms";
+
+/* CAPTURE (1.3) */
+"Instrument only" = "Instrument seul";
+"Instrument + effects" = "Instrument + effets";
+"Main output" = "Sortie générale";
+"MIDI (after the ARP)" = "MIDI (après l'ARP)";
+"MIDI (played, before the ARP)" = "MIDI (joué, avant l'ARP)";
+"Instrument" = "Instrument";
+"Instrument + FX" = "Instrument + effets";
+"MIDI played" = "MIDI joué";
+"Nothing to capture yet." = "Rien à capturer pour l'instant.";
+"Captured: nothing was played." = "Capturé : rien n'a été joué.";
+"Captured: %@ · 1 file" = "Capturé : %@ · 1 fichier";
+"Captured: %@ · %ld files" = "Capturé : %@ · %ld fichiers";
+"Capture Now" = "Capturer";
+"Capture" = "Capture";
+"Right-click: capture the last 2 minutes and what to keep (⌘K, or ⌃⌥⌘K from any app)" = "Clic droit : capturer les 2 dernières minutes et choisir quoi garder (⌘K, ou ⌃⌥⌘K depuis n'importe quelle app)";
+"Files Aligned to the Bar" = "Fichiers calés sur la mesure";
+"Show Last Capture in Finder" = "Afficher la dernière capture dans le Finder";
+"Autostart (first note = beat 1)" = "Autostart (1re note = temps 1)";
+"Capture: waiting for the tail to fade…" = "Capture : attente de la fin de la queue…";
+"⌃⌥⌘K is taken by another app: capture with ⌘K or a click here" = "⌃⌥⌘K est pris par une autre app : capturez avec ⌘K ou un clic ici";
+
+
+"Panic — Stop Every Note (Esc)" = "Panique — couper toutes les notes (Échap)";
+"Panic: all silent. Play a note to bring the sound back." = "Panique : tout est coupé. Joue une note pour reprendre.";
+"%ld plugins" = "%ld plugins";
+"%ld / %ld plugins" = "%ld / %ld plugins";
+"Instrument + effects: %.1f LUFS (last minute, before make-up)\nFor −18 LUFS: %+.1f dB · ⌥-click: apply" = "Instrument + effets : %.1f LUFS (dernière minute, avant make-up)\nPour −18 LUFS : %+.1f dB · ⌥-clic : appliquer";
+"Make-up advice: play for a few seconds (target −18 LUFS)" = "Conseil de make-up : joue quelques secondes (cible −18 LUFS)";
+"Make-up set to %+.1f dB (−18 LUFS)." = "Make-up réglé à %+.1f dB (−18 LUFS).";
+"Instrument + effects: %.1f LUFS (last minute, before make-up)\n−18 LUFS needs %+.1f dB, beyond the knob: adjust the instrument's own volume · ⌥-click: %+.1f dB" = "Instrument + effets : %.1f LUFS (dernière minute, avant make-up)\n−18 LUFS demande %+.1f dB, hors de la course du potard : règle le volume de l'instrument lui-même · ⌥-clic : %+.1f dB";
+"Make-up set to %+.1f dB, the knob's limit: −18 LUFS needs %+.1f dB, adjust the instrument's own volume." = "Make-up réglé à %+.1f dB, la butée du potard : −18 LUFS demande %+.1f dB, règle le volume de l'instrument lui-même.";

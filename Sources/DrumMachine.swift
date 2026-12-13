@@ -115,6 +115,17 @@ final class DrumMachine {
     private var currentStepValue = -1
     private var muteGain = 1.0
     private var wasEnabled = false                               // 5 ms ramp, no click on mute / unmute
+    // Last values read under a lock. The display reads the same locks many times a second: when a
+    // render cycle finds one taken, it carries on with these instead of rendering a silent buffer.
+    private var lastSettings = Settings()
+    /// Called on the render thread after each buffer (CAPTURE). Set once, before the engine starts.
+    var onRendered: ((UnsafeMutablePointer<AudioBufferList>, Int, Bool) -> Void)?
+    private var lastGrid: (bpm: Double, origin: Double, waiting: Bool)?
+    /// 16th steps played since the start (render thread; read by the tests).
+    private(set) var stepsFired = 0
+    /// Latency of the instrument + effects chain (frames): the DRUMS are played that much later, so
+    /// they come out with the instrument's sound (set from the main thread, read by the render).
+    var latencyFrames = 0.0
 
     init(arp: Arpeggiator) { self.arp = arp }
     deinit { lock.deinitialize(count: 1); lock.deallocate() }
@@ -140,9 +151,19 @@ final class DrumMachine {
 
     private func makeNode(_ format: AVAudioFormat) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { [unowned self] isSilence, ts, frames, abl in
-            self.render(isSilence: isSilence, sampleTime: ts.pointee.mSampleTime, hostTime: ts.pointee.mHostTime,
-                        frames: Int(frames), abl: abl)
+            let r = self.render(isSilence: isSilence, sampleTime: ts.pointee.mSampleTime, hostTime: ts.pointee.mHostTime,
+                                frames: Int(frames), abl: abl)
+            self.onRendered?(abl, Int(frames), isSilence.pointee.boolValue)
+            return r
         }
+    }
+
+    /// Steps fall between samples (132 BPM at 48 kHz: one every 5454.55 samples). The previous
+    /// buffer played every step up to its last sample (sampleTime − 1); a step that fell in the
+    /// fraction of a sample between that and this buffer's start is played now, at its first sample.
+    /// (Rounding up from sampleTime skipped it: one silent step every few bars off 120 BPM.)
+    static func firstUnplayedStep(sampleTime: Double, origin: Double, step: Double) -> Double {
+        ((sampleTime - 1 - origin) / step).rounded(.down) + 1
     }
 
     private func noise() -> Double {
@@ -150,7 +171,7 @@ final class DrumMachine {
         return Double(Int32(bitPattern: rng)) / Double(Int32.max)
     }
 
-    private func render(isSilence: UnsafeMutablePointer<ObjCBool>, sampleTime: Double, hostTime: UInt64,
+    func render(isSilence: UnsafeMutablePointer<ObjCBool>, sampleTime: Double, hostTime: UInt64,
                         frames: Int, abl: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
         let buffers = UnsafeMutableAudioBufferListPointer(abl)
         func silence() -> OSStatus {
@@ -158,9 +179,8 @@ final class DrumMachine {
             isSilence.pointee = true
             return noErr
         }
-        guard os_unfair_lock_trylock(lock) else { return silence() }
-        let st = s
-        os_unfair_lock_unlock(lock)
+        if os_unfair_lock_trylock(lock) { lastSettings = s; os_unfair_lock_unlock(lock) }
+        let st = lastSettings
         if !st.enabled {
             kickT = -1; hatT = -1; clapT = -1
             wasEnabled = false
@@ -169,7 +189,12 @@ final class DrumMachine {
         // switched on (e.g. a session opened with DRUMS muted): start at the right gain, no ramp
         // from the previous state — a muted start used to let 5 ms of the first kick through
         if !wasEnabled { muteGain = st.muted == true ? 0 : 1; wasEnabled = true }
-        guard let grid = arp.gridForDrums(start: sampleTime, hostTime: hostTime, sampleRate: sr) else { return silence() }
+        if let g = arp.gridForDrums(start: sampleTime, frames: frames, hostTime: hostTime, sampleRate: sr) { lastGrid = g }
+        guard let grid = lastGrid else { return silence() }
+        if grid.waiting {                                   // AUTOSTART: first kick on the first note
+            kickT = -1; hatT = -1; clapT = -1
+            return silence()
+        }
 
         let dt = 1 / sr
         let sps16 = sr * 60 / grid.bpm / 4
@@ -181,9 +206,11 @@ final class DrumMachine {
         let muteTarget: Double = st.muted == true ? 0 : 1
         let muteStep = dt / 0.005
 
-        // first step boundary at or after the buffer start, on the shared bar grid
-        let k0 = ((sampleTime - grid.origin) / sps16).rounded(.up)
-        var boundary = grid.origin + k0 * sps16
+        // first step not played yet, on the shared bar grid
+        let origin = grid.origin + latencyFrames
+        // never a step before beat 1 (a grid just restarted, latency longer than a 16th)
+        let k0 = max(0, DrumMachine.firstUnplayedStep(sampleTime: sampleTime, origin: origin, step: sps16))
+        var boundary = origin + k0 * sps16
         var stepIdx = Int(k0)
 
         let ch = buffers.count
@@ -195,6 +222,7 @@ final class DrumMachine {
                 if pat.hat[step] { hatT = 0 }
                 if pat.clap[step] { clapT = 0 }
                 lastStep = step
+                stepsFired += 1
                 stepIdx += 1
                 boundary += sps16
             }

@@ -20,6 +20,7 @@ final class InstrumentUnitView: NSView {
     static let height: CGFloat = 136
 
     var name: String? { didSet { updateState() } }
+    var screwSalt: UInt64 = 0 { didSet { if screwSalt != oldValue { needsDisplay = true } } }
     var maker = ""
     let keyboard = MiniKeyboardView()
     let editB = HWButton(L("Edit"))
@@ -104,7 +105,7 @@ final class InstrumentUnitView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let card = bounds.insetBy(dx: cardInset, dy: cardInset)
-        Rack.screwSeed = Rack.seed("instrument")
+        Rack.screwSeed = Rack.seed("instrument") ^ screwSalt
         Rack.drawCard(card, radius: 12, top: Rack.hex(0x33281F), bottom: Rack.hex(0x251D18))
         Rack.drawAccentEdge(card, color: Rack.orange, radius: 12)
         if Rack.vintage {
@@ -204,6 +205,7 @@ final class EffectUnitView: NSView, NSDraggingSource {
 
     var index = 0 { didSet { needsDisplay = true } }
     var name = ""
+    var screwSalt: UInt64 = 0
     var maker = ""
     var category = L("EFFECT")
     var accent: NSColor = Rack.grey { didSet { power.color = accent; updateMixTip(); needsDisplay = true } }
@@ -298,7 +300,7 @@ final class EffectUnitView: NSView, NSDraggingSource {
     override func draw(_ dirtyRect: NSRect) {
         let card = bounds.insetBy(dx: cardInset, dy: cardInset)
         let cy = bounds.height / 2
-        Rack.screwSeed = Rack.seed(name + "\(index)")
+        Rack.screwSeed = screwSalt != 0 ? screwSalt : Rack.seed(name + "\(index)")   // follows the effect when moved
         Rack.drawCard(card)
         Rack.drawAccentEdge(card, color: bypassed ? accent.withAlphaComponent(0.3) : accent)
 
@@ -755,7 +757,11 @@ final class RackHeaderView: NSView {
 
 // MARK: - Footer
 
-final class RackFooterView: NSView {
+final class RackFooterView: NSView, NSViewToolTipOwner {
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        L("Right-click: capture the last 2 minutes and what to keep (⌘K, or ⌃⌥⌘K from any app)")
+    }
+
     static let height: CGFloat = 60
     let newB = HWButton(L("New"))
     let openB = HWButton(L("Open…"))
@@ -766,6 +772,8 @@ final class RackFooterView: NSView {
     var status = "" { didSet { needsDisplay = true } }
     var hint = "" { didSet { needsDisplay = true } }
     private var statusRect = NSRect.zero
+    /// CAPTURE: the message display is the (invisible) button. Click = capture, right-click = options.
+    var statusMenu: (() -> NSMenu)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -788,6 +796,26 @@ final class RackFooterView: NSView {
         let right = bounds.width - (Rack.vintage ? 58 : 26)
         tempoR.frame = NSRect(x: right - 64, y: 13, width: 64, height: 34)
         statusRect = NSRect(x: x, y: 12, width: max(120, tempoR.frame.minX - 10 - x), height: 36)
+        removeAllToolTips()
+        addToolTip(statusRect, owner: self, userData: nil)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard statusRect.contains(p) else { return super.mouseDown(with: event) }
+        if event.modifierFlags.contains(.control) { return popStatusMenu(event) }
+        // a click (to bring the window forward…) never captures: right-click opens the CAPTURE menu
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard statusRect.contains(p) else { return super.rightMouseDown(with: event) }
+        popStatusMenu(event)
+    }
+
+    private func popStatusMenu(_ event: NSEvent) {
+        guard let m = statusMenu?() else { return }
+        NSMenu.popUpContextMenu(m, with: event, for: self)
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -28,7 +28,7 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 - **Arpeggiator / trance gate.** ARP button on the instrument: UP, DOWN, U/D, RND, ORD, HARP (orchestral harp arpeggios) and CHORD modes, 10 accented trance gate patterns, rate, octaves, gate, swing, latch; own tempo (120 BPM on first launch, then the last tempo you set; incoming MIDI clock is ignored).
 - **Drums.** A small built-in kick / hat / clap groove (4 patterns) on the arpeggiator's tempo, to play trance gates against.
 - **MIX knob per effect.** 100 % = series; lower values run the effect in parallel with the dry signal (parallel compression, saturation…), with automatic latency compensation.
-- **Plugin windows.** Plugins open in their own UI (AUv3, then AUv2 Cocoa, then the generic Apple view). The windows can be resized with the aspect ratio locked, from 50 % to 300 %, and the zoom is remembered per plugin.
+- **Plugin windows.** Plugins open in their own UI (AUv3, then AUv2 Cocoa, then the generic Apple view), at their own size. AU Rack never stretches a plugin (a source of missed clicks); a plugin that offers several sizes resizes itself and the window follows.
 - **Fast plugin picker.** It has a search field with instant filtering, arrow-key navigation and Return to load.
 - **Emulation search.** Find plugins by the gear they emulate ("virus" → OsTIrus, "303" → Phoscyon).
 - **Semantic search.** Type `phaser`, `reverb`, `tape` or `vocal` to find every matching plugin, even when its name says nothing. It relies on:
@@ -62,7 +62,10 @@ Load a software synth (AUv2 or AUv3), stack as many AU effects behind it as you 
 bash build.sh            # builds "AU Rack.app" in the current folder
 bash build.sh install    # builds and copies it to /Applications
 open "/Applications/AU Rack.app"
+bash test.sh             # logic tests (arpeggiator, HARP, settings), no audio needed
 ```
+
+Every push is built (universal) and tested by GitHub Actions.
 
 ### Disk image
 
@@ -81,6 +84,7 @@ Or, in Terminal: `xattr -dr com.apple.quarantine "/Applications/AU Rack.app"`
 - There is one instrument per rack and a single chain: no sends, buses or split routing (per-effect MIX covers parallel processing).
 - Plugins built into a DAW (Logic Pro's, Ableton Live's, Bitwig's…) only exist inside that DAW, so AU Rack cannot load them. It loads the Audio Units installed on the Mac.
 - Every effect runs in stereo.
+- MIDI: notes, controllers, pitch bend, program change and aftertouch reach the instrument; SysEx does not (patch dumps and SysEx-based editors will not work through AU Rack). Incoming MIDI clock is ignored: AU Rack runs on its own tempo.
 
 ---
 
@@ -103,7 +107,7 @@ AU Rack charge un synthé logiciel (AUv2 ou AUv3), y ajoute autant d'effets AU q
 - **Recherche par émulation.** « virus » trouve OsTIrus, « 303 » trouve Phoscyon.
 - **Bouton MIX par effet.** À 100 % l'effet est en série ; en dessous, il passe en parallèle avec le son direct (compression parallèle, saturation…), avec compensation automatique de la latence.
 - **Un instrument et des effets en nombre illimité.** Les effets se réordonnent par glisser-déposer. Le bypass **IN** se fait côté hôte, donc il est fiable avec tous les plugins.
-- **Fenêtres plugin.** L'interface native de chaque plugin s'affiche dans une fenêtre redimensionnable avec ses proportions conservées, de 50 % à 300 %. Le zoom est mémorisé pour chaque plugin.
+- **Fenêtres plugin.** L'interface native de chaque plugin s'affiche à sa propre taille. AU Rack n'étire jamais un plugin (source de clics décalés) ; un plugin qui propose plusieurs tailles se redimensionne lui-même et la fenêtre suit.
 - **Recherche sémantique.** En tapant `phaser`, `reverb` ou `tape`, vous trouvez tous les plugins concernés, même si leur nom ne le dit pas. Vous pouvez exporter votre liste de plugins, la faire catégoriser par une IA, puis réimporter le résultat.
 - **MIDI.** Vous choisissez les sources et le canal (omni ou 1 à 16). Le clavier de l'ordinateur joue aussi des notes, en AZERTY comme en QWERTY.
 - **Sessions.** Les fichiers `.aurack` conservent l'état des plugins, l'ordre de la chaîne et les bypass.
@@ -117,7 +121,9 @@ AU Rack charge un synthé logiciel (AUv2 ou AUv3), y ajoute autant d'effets AU q
 bash build.sh install && open "/Applications/AU Rack.app"
 ```
 
-AU Rack tourne sous macOS 11 ou plus récent. Pour compiler, installez Xcode ; avec les seuls Command Line Tools (`xcode-select --install`), la version Intel demande macOS 12.3.
+`bash test.sh` lance les tests de logique (arpégiateur, HARP, réglages), sans audio. Chaque envoi sur GitHub est compilé et testé automatiquement.
+
+AU Rack tourne sous macOS 11 ou plus récent. Les messages SysEx ne sont pas transmis à l'instrument (envois de patchs, éditeurs SysEx). Pour compiler, installez Xcode ; avec les seuls Command Line Tools (`xcode-select --install`), la version Intel demande macOS 12.3.
 
 `bash dist.sh` (installe `dmgbuild` via pip au premier lancement) produit une image disque `build/AURack-<version>.dmg` : il suffit de glisser AU Rack dans Applications.
 

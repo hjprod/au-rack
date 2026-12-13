@@ -3,47 +3,30 @@ import AVFoundation
 import AudioToolbox
 import CoreAudioKit
 
-/// Container that shows the plugin view at its native size, scaled
-/// (bounds = native size, frame = window size → AppKit scales drawing and mouse).
-final class ScalingContainer: NSView {
-    private(set) var nativeSize: NSSize
+/// Holds the plugin's view at the plugin's own size. AU Rack never zooms a plugin: stretched from
+/// outside, many plugins (Arturia, Surge, some Waves…) misplace clicks or stop refreshing. Like in
+/// Logic, a plugin that offers several sizes does it itself (its corner grip, its ⚙ menu) and the
+/// window follows.
+final class PluginContainer: NSView {
     let content: NSView
 
-    init(content: NSView, nativeSize: NSSize) {
+    init(content: NSView) {
         self.content = content
-        self.nativeSize = nativeSize
-        super.init(frame: NSRect(origin: .zero, size: nativeSize))
+        super.init(frame: NSRect(origin: .zero, size: content.frame.size))
         content.autoresizingMask = []
         content.setFrameOrigin(.zero)
         addSubview(content)
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        setBoundsSize(nativeSize)
-    }
-
-    func setNativeSize(_ s: NSSize) {
-        nativeSize = s
-        setBoundsSize(s)
-    }
-
-    var scale: CGFloat { nativeSize.width > 0 ? frame.width / nativeSize.width : 1 }
 }
 
-/// Plugin editor window: AUv3 UI -> AUv2 Cocoa UI -> Apple generic view.
-/// Resizable with locked aspect ratio (50 % → 300 %).
+/// Plugin editor window: AUv3 UI -> AUv2 Cocoa UI -> Apple generic view, at the plugin's size.
 final class PluginWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
     private var frameObserver: NSObjectProtocol?
     private var viewController: NSViewController?
-    private var container: ScalingContainer!
-    private let baseTitle: String
-    private let scaleKey: String
-    private static let minScale: CGFloat = 0.5
-    private static let maxScale: CGFloat = 3.0
+    private var container: PluginContainer!
 
     static func make(for slot: Slot, completion: @escaping (PluginWindowController) -> Void) {
         slot.unit.auAudioUnit.requestViewController { vc in
@@ -54,10 +37,6 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private init(slot: Slot, vc: NSViewController?) {
-        baseTitle = "\(slot.name) — \(slot.manufacturer)"
-        let d = slot.component
-        scaleKey = "scale.\(d.componentType).\(d.componentSubType).\(d.componentManufacturer)"
-
         let content: NSView
         var size: NSSize
         if let vc {
@@ -72,22 +51,19 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
         }
         if size.width < 10 || size.height < 10 { size = NSSize(width: 600, height: 400) }
         content.setFrameSize(size)
-        container = ScalingContainer(content: content, nativeSize: size)
+        container = PluginContainer(content: content)
 
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                         styleMask: [.titled, .closable, .miniaturizable],
                          backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
-        w.collectionBehavior = [.fullScreenNone]   // green button = fit to screen, no full screen
+        w.collectionBehavior = [.fullScreenNone]
+        w.title = "\(slot.name) — \(slot.manufacturer)"
         super.init(window: w)
         w.delegate = self
-        container.autoresizingMask = [.width, .height]
         w.contentView = container
 
-        let saved = UserDefaults.standard.double(forKey: scaleKey)
-        applyNativeSize(size, scale: saved > 0 ? CGFloat(saved) : 1)
-
-        // The plugin resizes itself (internal zoom, expanding panel…)
+        // The plugin resizes itself (its own zoom, a panel opening…): the window follows.
         content.postsFrameChangedNotifications = true
         frameObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification,
                                                                object: content, queue: .main) { [weak self] _ in
@@ -98,37 +74,9 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    // MARK: Scale
-
     /// Visible area of the window's screen (menu bar and Dock excluded).
     private var screenArea: NSRect {
         (window?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-    }
-
-    /// Largest scale at which the plugin still fits on screen (capped at 300 %).
-    private func maxScaleOnScreen(for s: NSSize) -> CGFloat {
-        guard let w = window else { return Self.maxScale }
-        let vis = screenArea
-        let titleBar = w.frame.height - w.contentLayoutRect.height
-        let fit = min(vis.width / s.width, (vis.height - titleBar) / s.height)
-        return max(min(Self.maxScale, fit), min(Self.minScale, fit))
-    }
-
-    private func applyNativeSize(_ s: NSSize, scale: CGFloat) {
-        guard let w = window else { return }
-        let maxSc = maxScaleOnScreen(for: s)
-        let minSc = min(Self.minScale, maxSc)
-        let sc = min(max(scale, minSc), maxSc)
-        container.setNativeSize(s)
-        w.contentAspectRatio = s
-        w.contentMinSize = NSSize(width: s.width * minSc, height: s.height * minSc)
-        w.contentMaxSize = NSSize(width: s.width * maxSc, height: s.height * maxSc)
-        let top = w.frame.maxY
-        w.setContentSize(NSSize(width: (s.width * sc).rounded(), height: (s.height * sc).rounded()))
-        var f = w.frame
-        f.origin.y = top - f.height
-        w.setFrame(clampToScreen(f), display: true)
-        updateTitle()
     }
 
     private func clampToScreen(_ r: NSRect) -> NSRect {
@@ -136,6 +84,7 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
         var f = r
         f.origin.x = min(max(f.minX, vis.minX), max(vis.minX, vis.maxX - f.width))
         f.origin.y = min(max(f.minY, vis.minY), max(vis.minY, vis.maxY - f.height))
+        if f.height > vis.height { f.origin.y = vis.maxY - f.height }   // taller than the screen: title bar kept on it
         return f
     }
 
@@ -148,26 +97,16 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
         w.setFrame(clampToScreen(f), display: w.isVisible)
     }
 
-    /// Green button: largest size that fits the screen, aspect ratio kept (max 300 %).
-    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
-        let s = container.nativeSize
-        let sc = maxScaleOnScreen(for: s)
-        let content = NSSize(width: (s.width * sc).rounded(), height: (s.height * sc).rounded())
-        var f = window.frameRect(forContentRect: NSRect(origin: .zero, size: content))
-        f.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - f.height)
-        return clampToScreen(f)
-    }
-
-    /// Moved to another display: re-fit if it no longer fits.
-    func windowDidChangeScreen(_ notification: Notification) {
-        applyNativeSize(container.nativeSize, scale: container.scale)
-    }
-
     private func pluginResizedItself() {
+        guard let w = window else { return }
         let s = container.content.frame.size
-        guard s.width > 10, s.height > 10, s != container.nativeSize else { return }
-        let sc = container.scale
-        applyNativeSize(s, scale: sc)
+        guard s.width > 10, s.height > 10, s != container.frame.size else { return }
+        // centred vertically on the screen (a drawer opening downwards — Arturia's effects — never
+        // runs off the bottom); left where it is across
+        w.setContentSize(s)
+        var f = w.frame
+        f.origin.y = (screenArea.midY - f.height / 2).rounded()
+        w.setFrame(clampToScreen(f), display: true)
         // Many plugins only set their real size once on screen: keep them centred meanwhile.
         if Date() < recentreUntil { centreOnScreen() }
     }
@@ -185,29 +124,6 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
             }
         }
     }
-
-    private func setScale(_ s: CGFloat) {
-        applyNativeSize(container.nativeSize, scale: s)
-        saveScale()
-    }
-
-    private func saveScale() {
-        UserDefaults.standard.set(Double(container.scale), forKey: scaleKey)
-    }
-
-    private func updateTitle() {
-        window?.title = "\(baseTitle)  ·  \(Int((container.scale * 100).rounded())) %"
-    }
-
-    @objc func pluginActualSize(_ sender: Any?) { setScale(1) }
-    @objc func pluginZoomIn(_ sender: Any?) { setScale(container.scale * 1.25) }
-    @objc func pluginZoomOut(_ sender: Any?) { setScale(container.scale / 1.25) }
-
-    func windowDidResize(_ notification: Notification) {
-        updateTitle()
-        if let w = window, w.isVisible, !w.inLiveResize { saveScale() }   // green button / menu zoom
-    }
-    func windowDidEndLiveResize(_ notification: Notification) { saveScale() }
 
     // MARK: Views
 
@@ -245,10 +161,25 @@ final class PluginWindowController: NSWindowController, NSWindowDelegate {
         return v
     }
 
+    /// Closing a plugin's window only hides it, as in Logic: its interface is created once, then
+    /// kept for as long as the plugin is in the rack. Built and torn down at every opening, some
+    /// interfaces (Soundtoys…) end up no longer following their own controls.
+    private var destroying = false
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if destroying { return true }
+        sender.orderOut(nil)
+        return false
+    }
+
+    /// The plugin leaves the rack (removed, replaced, another session): its interface goes for good.
+    func destroy() {
+        destroying = true
+        window?.close()
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let o = frameObserver { NotificationCenter.default.removeObserver(o) }
         frameObserver = nil
-        saveScale()
         // Take the plugin's view out now, while the plugin is still alive: left in the window it
         // would be freed later, possibly after the plugin itself (crash inside the plugin's code).
         for v in container.subviews { v.removeFromSuperview() }

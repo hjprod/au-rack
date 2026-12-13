@@ -290,8 +290,6 @@ enum PluginCategories {
         return out
     }
 
-    static var userEntryCount: Int { userMap.count }
-
     /// Imports a categories.json file (format { "Maker | Name": ["phaser", ..., "emulates: …"] }) and
     /// MERGES it into the user file: new plugins are added, plugins already present are replaced
     /// (correction), all the others are kept. Returns (added, updated, total).

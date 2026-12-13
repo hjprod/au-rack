@@ -5,8 +5,9 @@ import os
 /// Arpeggiator / trance gate, between the MIDI input and the instrument.
 ///
 /// Notes are generated on the audio render thread (instrument pre-render observer), with
-/// sample-accurate offsets inside each buffer. Tempo: internal BPM (120 by default) or the
-/// incoming MIDI clock when one is present (steps then fall exactly on clock ticks).
+/// sample-accurate offsets inside each buffer. Tempo: AU Rack's own BPM (incoming MIDI clock is
+/// deliberately ignored). Nothing is allocated on the render thread: the note sequence is built
+/// when the held notes or the settings change, not at each step.
 final class Arpeggiator {
 
     // MARK: Settings
@@ -21,7 +22,7 @@ final class Arpeggiator {
     /// HARP: a string rings this many steps at GATE 100 % (strings overlap, as on a harp).
     static let harpRingSteps = 8.0
 
-    struct Rate { let label: String; let beats: Double; let ticks: Int }   // ticks = MIDI clock ticks (24 ppqn)
+    struct Rate { let label: String; let beats: Double }
     static let tempoPresets: [Double] = [90, 100, 110, 120, 124, 125, 126, 128, 130, 132, 134, 136, 138, 140, 145, 150, 160, 174]
     /// Gate detents (fraction of a step). 90 % = a short breath before the next step (and the next
     /// hat / clap), the usual setting for a clean trance gate; 100 % = legato.
@@ -53,12 +54,12 @@ final class Arpeggiator {
     static func allowedRates(for mode: Mode) -> [Int] { mode == .chord ? chordRates : Array(rates.indices) }
 
     static let rates: [Rate] = [
-        Rate(label: "1/4", beats: 1, ticks: 24),
-        Rate(label: "1/8", beats: 0.5, ticks: 12),
-        Rate(label: "1/8T", beats: 1.0 / 3, ticks: 8),
-        Rate(label: "1/16", beats: 0.25, ticks: 6),
-        Rate(label: "1/16T", beats: 1.0 / 6, ticks: 4),
-        Rate(label: "1/32", beats: 0.125, ticks: 3),
+        Rate(label: "1/4", beats: 1),
+        Rate(label: "1/8", beats: 0.5),
+        Rate(label: "1/8T", beats: 1.0 / 3),
+        Rate(label: "1/16", beats: 0.25),
+        Rate(label: "1/16T", beats: 1.0 / 6),
+        Rate(label: "1/32", beats: 0.125),
     ]
 
     struct Pattern {
@@ -154,12 +155,9 @@ final class Arpeggiator {
     private var s = Settings()
     private var held: [(note: UInt8, vel: UInt8)] = []        // physically held, in play order
     private var latched: [(note: UInt8, vel: UInt8)] = []
-    // clock
-    private var tickHostTimes: [UInt64] = []
-    private var tickCount = -1
-    private var clockEMA = 0.0                                 // seconds per tick
-    private var lastTickHost: UInt64 = 0
-    private var startPending = false
+    /// Notes to play in turn (arpeggio modes), rebuilt by `rebuildSequence()` whenever the held
+    /// notes or the settings change — never on the render thread.
+    private var seq: [(note: UInt8, vel: UInt8)] = []
     // render-thread state
     private var running = false
     private var gridTime = 0.0, nextStep = 0.0
@@ -170,7 +168,6 @@ final class Arpeggiator {
     private var muteOffPending = false                         // bypass switched on: stop the arpeggio's notes
     private var direct = [Bool](repeating: false, count: 128)  // notes played straight through while bypassed
     private var directOffPending = false                       // bypass switched off: release those notes
-    private var beatFlash = 0.0                                // host seconds of the last on-beat step
     // shared bar grid with the drum module
     private var gridLocked = false
     private var gridOrigin: Double?                            // sample time of a downbeat
@@ -178,8 +175,20 @@ final class Arpeggiator {
     private var gridBPM = 0.0                                  // tempo the origin refers to
     private var lastFired = -1                                 // last step index fired on the locked grid
     private var lastStepSize = 0.0                             // step length used by lastFired (rate / tempo)
+    private var chordStep: (time: Double, off: Double, level: Double)?   // last CHORD step (late keys join it)
+    // AUTOSTART: when nothing plays, the first note played is beat 1 of the grid
+    private var autostartOn = UserDefaults.standard.object(forKey: "autostart") as? Bool ?? true
+    private var armed = true                                   // waiting for a first note (DRUMS silent meanwhile)
+    private var restartPending = false                         // first note in: the grid restarts at the next render
+    private var drumsAudible = false                           // DRUMS on and not muted
+    private var playedDown = Set<UInt8>()                      // keys physically down (all notes played)
+    private var lastPlayedOn: UInt64 = 0
+    private var pedalDown = false                              // sustain pedal (CC64): notes still ringing
+    private var lastRelease: UInt64 = 0                        // last key or pedal let go
+    // render timeline (sample time of the cycle seen last): an engine restart sends it back to 0
+    private var cycleStartSeen: Double?, cycleEndSeen: Double?
 
-    init() {}
+    init() { pendingOffs.reserveCapacity(512); armed = autostartOn }
     deinit { lock.deinitialize(count: 1); lock.deallocate() }
 
     private func withLock<T>(_ f: () -> T) -> T { os_unfair_lock_lock(lock); defer { os_unfair_lock_unlock(lock) }; return f() }
@@ -201,6 +210,7 @@ final class Arpeggiator {
                 let muted = s.muted == true
                 if muted && !wasMuted { muteOffPending = true }
                 if !muted && wasMuted { directOffPending = true }
+                rebuildSequence()
             }
         }
     }
@@ -208,22 +218,15 @@ final class Arpeggiator {
     var isOn: Bool { withLock { s.enabled } }
     var isMuted: Bool { withLock { s.muted == true } }
 
-    /// Tempo actually used, and whether it comes from the MIDI clock.
-    var tempo: (bpm: Double, external: Bool) {
-        withLock {
-            let ext = clockActive(now: mach_absolute_time())
-            return (ext && clockEMA > 0 ? 60 / (clockEMA * 24) : s.bpm, ext)
-        }
-    }
+    /// Tempo in use. `external` is always false: incoming MIDI clock is ignored (kept in the
+    /// signature for the displays, which can still show an external clock).
+    var tempo: (bpm: Double, external: Bool) { withLock { (s.bpm, false) } }
 
     /// Current 16-step position (for the pattern display), -1 when stopped.
     var currentStep: Int { withLock { running ? (max(0, stepIndex - 1) % 16) : -1 } }
 
     /// Notes the arpeggiator is currently playing (mini keyboard).
     var soundingNotes: [Bool] { withLock { sounding } }
-
-    /// True during ~80 ms after each beat (LED blink).
-    var beatLit: Bool { withLock { running && hostSeconds(mach_absolute_time()) - beatFlash < 0.08 } }
 
     // MARK: Input (MIDI thread / main thread)
 
@@ -242,6 +245,7 @@ final class Arpeggiator {
             } else {
                 held.removeAll { $0.note == note }
             }
+            rebuildSequence()
             // Bypassed: the chord is still tracked (it plays again when IN is back on),
             // but the notes themselves go straight to the instrument.
             if s.muted == true, kind == 0x90 && d2 > 0 { direct[Int(note)] = true; return false }
@@ -250,46 +254,120 @@ final class Arpeggiator {
         }
     }
 
-    /// MIDI real-time: clock (F8), start (FA), continue (FB), stop (FC).
-    func clockIn(_ status: UInt8, hostTime: UInt64) {
-        let t = hostTime != 0 ? hostTime : mach_absolute_time()
+    func reset() { withLock { held = []; latched = []; seq = []; allOffPending = true } }
+
+    /// While the drums play, the arpeggiator starts on their bar grid (and re-aligns when they start).
+    var isGridLocked: Bool { withLock { gridLocked } }
+
+    /// `sounding`: the instrument is making sound right now (its own arpeggiator or sequencer in latch,
+    /// a pad held by the sustain…), which AU Rack can't see from the notes: the DRUMS then start at once.
+    func setGridLocked(_ on: Bool, sounding: Bool = false) {
         withLock {
-            switch status {
-            case 0xF8:
-                if lastTickHost != 0 {
-                    let dt = hostSeconds(t) - hostSeconds(lastTickHost)
-                    if dt > 0.004 && dt < 0.1 { clockEMA = clockEMA == 0 ? dt : clockEMA * 0.9 + dt * 0.1 }
-                }
-                lastTickHost = t
-                if tickHostTimes.count < 256 { tickHostTimes.append(t) }
-            case 0xFA: startPending = true
-            case 0xFC: break
-            default: break
+            if on != gridLocked {
+                // the running bar grid is kept (the plugins' own arpeggiators and sequencers follow
+                // it): DRUMS switched on join it on the next step; only AUTOSTART restarts it
+                gridLocked = on; realignPending = on
+                // DRUMS switched on while nothing plays: they wait for the first note (beat 1 on it)
+                if on && autostartOn && !arpActive && playedDown.isEmpty { armed = !sounding }
             }
         }
     }
 
-    func reset() { withLock { held = []; latched = []; allOffPending = true } }
-
-    /// Space bar: stop / restart without forgetting the latched chord.
-    func pause() { withLock { s.enabled = false; allOffPending = true } }
-    func resume() { withLock { s.enabled = true; running = false } }
-
-    /// While the drums play, the arpeggiator starts on their bar grid (and re-aligns when they start).
-    func setGridLocked(_ on: Bool) {
-        withLock {
-            if on != gridLocked { gridLocked = on; gridOrigin = nil; realignPending = on }
+    /// AUTOSTART on (default): when nothing plays, the first note is beat 1. Off: the grid just runs.
+    var autostart: Bool {
+        get { withLock { autostartOn } }
+        set {
+            withLock {
+                autostartOn = newValue
+                if !newValue { armed = false; restartPending = false }
+            }
+            UserDefaults.standard.set(newValue, forKey: "autostart")
         }
     }
 
+    private var arpActive: Bool { s.enabled && s.muted != true && !(s.latch ? latched : held).isEmpty }
+
+    /// DRUMS on and not muted (from AudioRack.setDrums).
+    func setDrumsAudible(_ on: Bool) { withLock { drumsAudible = on } }
+
+    /// A session opened with the DRUMS on: they wait for the first note (AUTOSTART on, nothing playing).
+    func armIfQuiet() { withLock { if autostartOn && !arpActive && playedDown.isEmpty { armed = true } } }
+
+    /// Groove brought back by hand (Space): no more waiting for a note.
+    func disarmGroove() { withLock { armed = false } }
+
+    /// Every note played (MIDI input, computer keyboard), before `noteIn`. When the grid is waiting —
+    /// or nothing has played for 2 bars (no DRUMS, no arpeggio, no key down) — this note becomes
+    /// beat 1 (see `consumeRestart`). Returns true when the grid restarts on this note.
+    @discardableResult
+    func played(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, hostTime: UInt64) -> Bool {
+        let kind = status & 0xF0
+        return withLock {
+            let note = d1 & 0x7F
+            if kind == 0xB0 && note == 64 {                                   // sustain pedal
+                let down = d2 >= 64
+                if pedalDown && !down { lastRelease = hostTime }
+                pedalDown = down
+                return false
+            }
+            if kind == 0x80 || (kind == 0x90 && d2 == 0) { playedDown.remove(note); lastRelease = hostTime; return false }
+            guard kind == 0x90 else { return false }
+            guard autostartOn else { playedDown.insert(note); return false }
+            let twoBars = 8 * 60 / max(s.bpm, 1)
+            // silent for 2 bars: no key down, pedal up, both for 2 bars since the last one let go
+            if !armed, !drumsAudible, !arpActive, playedDown.isEmpty, !pedalDown,
+               hostSeconds(hostTime) - hostSeconds(max(lastPlayedOn, lastRelease)) > twoBars { armed = true }
+            playedDown.insert(note)
+            lastPlayedOn = hostTime
+            guard armed else { return false }
+            armed = false
+            restartPending = true
+            return true
+        }
+    }
+
+    /// Under the lock, render thread. The engine restarts (an effect added, the output changed…) and
+    /// its sample time starts again from 0: every time kept on the old timeline (downbeat, next
+    /// step, notes to release) is moved by the same amount, so the bar grid goes on where it was —
+    /// the DRUMS and ARP keep their phase, and no note is left hanging. (Forward jumps — cycles
+    /// dropped under load — are real time passing: the grid keeps running through them.)
+    private func followTimeline(start: Double, frames: Int) {
+        defer { if start != cycleStartSeen { cycleStartSeen = start; cycleEndSeen = start + Double(frames) } }
+        guard let s0 = cycleStartSeen, let e0 = cycleEndSeen, start != s0, start < e0 - 0.5 else { return }
+        let shift = start - e0
+        gridOrigin = gridOrigin.map { $0 + shift }
+        gridTime += shift
+        nextStep += shift
+        restartedAt = restartedAt.map { $0 + shift }
+        if let c = chordStep { chordStep = (time: c.time + shift, off: c.off + shift, level: c.level) }
+        for i in pendingOffs.indices { pendingOffs[i].time += shift }
+    }
+
+    /// Under the lock, render thread: beat 1 = the start of the NEXT cycle. The DRUMS and the ARP
+    /// render at different moments of a cycle (either may take the restart first, and the other may
+    /// already have rendered this one): a beat 1 in the cycle still ahead is one both play together,
+    /// to the sample (≈ 3 ms after the note).
+    private var restartedAt: Double?
+    private func consumeRestart(start: Double, frames: Int, bpm: Double) {
+        guard restartPending else { return }
+        restartPending = false
+        gridOrigin = start + Double(frames)
+        gridBPM = bpm
+        realignPending = true
+        running = false
+        restartedAt = gridOrigin
+    }
+
     /// Tempo and downbeat for the drum module (render thread). Sets the origin on first use.
-    func gridForDrums(start: Double, hostTime: UInt64, sampleRate: Double) -> (bpm: Double, origin: Double)? {
+    /// `waiting`: no first note yet (AUTOSTART) — the drums stay silent.
+    func gridForDrums(start: Double, frames: Int, hostTime: UInt64, sampleRate: Double) -> (bpm: Double, origin: Double, waiting: Bool)? {
         guard os_unfair_lock_trylock(lock) else { return nil }
         defer { os_unfair_lock_unlock(lock) }
-        let ext = clockActive(now: hostTime)
-        let bpm = ext && clockEMA > 0 ? 60 / (clockEMA * 24) : s.bpm
+        let bpm = s.bpm
+        followTimeline(start: start, frames: frames)
+        consumeRestart(start: start, frames: frames, bpm: bpm)
         anchorGrid(start: start, bpm: bpm, sampleRate: sampleRate)
-        return (bpm, gridOrigin ?? start)
+        return (bpm, gridOrigin ?? start, armed)
     }
 
     /// Keeps the musical position when the tempo changes: the downbeat origin is moved so that
@@ -313,14 +391,15 @@ final class Arpeggiator {
         defer { os_unfair_lock_unlock(lock) }
         let start = sampleTime, end = sampleTime + Double(frames)
         let rate = Arpeggiator.rates[min(max(s.rate, 0), Arpeggiator.rates.count - 1)]
-        let ext = clockActive(now: hostTime)
-        let bpm = ext && clockEMA > 0 ? 60 / (clockEMA * 24) : s.bpm
+        let bpm = s.bpm
         let sps = sampleRate * 60 / bpm * rate.beats
         let active = s.latch ? latched : held
+        followTimeline(start: start, frames: frames)
+        consumeRestart(start: start, frames: frames, bpm: bpm)
 
         if muteOffPending {
             muteOffPending = false
-            pendingOffs.removeAll()
+            pendingOffs.removeAll(keepingCapacity: true)
             for n in 0..<128 where sounding[n] { send(0x80, UInt8(n), 0, 0); sounding[n] = false }
         }
         if directOffPending {
@@ -328,28 +407,25 @@ final class Arpeggiator {
             for n in 0..<128 where direct[n] { send(0x80, UInt8(n), 0, 0); direct[n] = false }
         }
 
-        if allOffPending || !s.enabled || active.isEmpty {
+        if allOffPending || !s.enabled {
+            // switched off / reset: everything stops now
             allOffPending = false
-            flushOffs(before: .infinity, start: start, send: send)
+            flushOffs(before: end, start: start, send: send)
+            pendingOffs.removeAll(keepingCapacity: true)
             for n in 0..<128 where sounding[n] { send(0x80, UInt8(n), 0, 0); sounding[n] = false }
-            if !ext { running = false }
-            if ext { consumeTicks(hostTime: hostTime, start: start, sampleRate: sampleRate, rate: rate) { _, _ in } }
-            if !s.enabled { tickHostTimes.removeAll(); seqIndex = 0 }
+            running = false
+            if !s.enabled { seqIndex = 0 }
+            return
+        }
+        if active.isEmpty {
+            // keys let go: no new step, the notes playing finish their gate, each at its own sample
+            // (sent ahead, a note-off planned later could cut the same note played again meanwhile)
+            flushOffs(before: end, start: start, send: send)
+            running = false
             return
         }
 
-        if ext {
-            // Steps fall on MIDI clock ticks: one step every `rate.ticks` ticks.
-            running = true
-            let swingOffset = s.swing * sps * 0.5
-            consumeTicks(hostTime: hostTime, start: start, sampleRate: sampleRate, rate: rate) { time, idx in
-                var t = time
-                if idx % 2 == 1 { t += swingOffset }
-                self.flushOffs(before: t, start: start, send: send)
-                self.fireStep(index: idx, at: t, start: start, sps: sps, active: active, hostTime: hostTime,
-                              sampleRate: sampleRate, send: send)
-            }
-        } else if gridLocked {
+        if gridLocked {
             // Locked to the drums: step k falls at origin + k·step, so a tempo change (re-anchored
             // origin) moves drums and arpeggio together.
             anchorGrid(start: start, bpm: bpm, sampleRate: sampleRate)
@@ -364,7 +440,7 @@ final class Arpeggiator {
                 lastFired = Int(((start - o) / sps).rounded(.up)) - 1
             }
             lastStepSize = sps * bpm                         // tempo-independent: changes only with the rate
-            var k = lastFired + 1
+            var k = max(lastFired + 1, 0)                    // never a step before beat 1
             if o + Double(k) * sps < start - sps { k = Int(((start - o) / sps).rounded(.up)) }   // far behind: skip ahead
             let swingOffset = s.swing * sps * 0.5
             while true {
@@ -388,9 +464,10 @@ final class Arpeggiator {
                     gridTime = o + k * sps
                     stepIndex = Int(k)
                 } else {
-                    gridTime = start
+                    gridTime = max(restartedAt ?? start, start)      // a restart: on its beat 1
                     stepIndex = 0
                 }
+                restartedAt = nil
                 nextStep = gridTime + (stepIndex % 2 == 1 ? s.swing * sps * 0.5 : 0)
             }
             if nextStep < start - sps {                                        // resync after a hiccup
@@ -410,52 +487,71 @@ final class Arpeggiator {
                 nextStep = gridTime + (stepIndex % 2 == 1 ? s.swing * sps * 0.5 : 0)
             }
         }
+        catchLateChordNotes(active, start: start, sampleRate: sampleRate, send: send)
         flushOffs(before: end, start: start, send: send)
+    }
+
+    /// CHORD: the keys of a chord never land together (a few ms to a few tens of ms apart). Keys
+    /// arriving up to 40 ms after a step join it at once — a first chord on beat 1 (AUTOSTART) plays
+    /// whole instead of its first key only.
+    private func catchLateChordNotes(_ active: [(note: UInt8, vel: UInt8)], start: Double, sampleRate: Double,
+                                     send: (UInt8, UInt8, UInt8, Int) -> Void) {
+        guard s.mode == .chord, s.muted != true, let c = chordStep,
+              start - c.time < 0.04 * sampleRate, c.off > start else { return }
+        for n in active where !sounding[Int(n.note)] {
+            send(0x90, n.note, UInt8(max(1, min(127, (Double(n.vel) * c.level).rounded()))), 0)
+            sounding[Int(n.note)] = true
+            pendingOffs.append((time: c.off, note: n.note))
+        }
     }
 
     private func fireStep(index: Int, at time: Double, start: Double, sps: Double,
                           active: [(note: UInt8, vel: UInt8)], hostTime: UInt64, sampleRate: Double,
                           send: (UInt8, UInt8, UInt8, Int) -> Void) {
         let pattern = Arpeggiator.patterns[min(max(s.pattern, 0), Arpeggiator.patterns.count - 1)]
-        if index % 4 == 0 {
-            beatFlash = hostSeconds(hostTime) + max(0, time - start) / sampleRate
-        }
         // Gate patterns shape the CHORD mode (trance gate); arpeggios play every step.
         let level = s.mode == .chord ? pattern.levels[index % 16] : 1
         if level <= 0 { return }
         if s.muted == true { if s.mode != .chord { seqIndex += 1 }; return }   // bypassed: keep counting, play nothing
         let offset = max(0, Int(time - start))
-        var notes: [(note: UInt8, vel: UInt8)]
-        if s.mode == .chord {
-            notes = active
-        } else {
-            let seq = sequence(active)
-            guard !seq.isEmpty else { return }
-            let i = seqIndex % seq.count
-            var pick = s.mode == .random ? seq[Int.random(in: 0..<seq.count)] : seq[i]
-            if s.mode == .harp {
-                // harp dynamics: swell on the way up, peak on the top string, fade on the way down
-                let n = seq.count, peak = max(1, (n + 2) / 2 - 1)
-                let x = i <= peak ? Double(i) / Double(peak) : Double(n - i) / Double(max(1, n - peak))
-                pick.vel = UInt8(max(1, min(127, (Double(pick.vel) * (0.55 + 0.45 * x)).rounded())))
-            }
-            seqIndex += 1
-            notes = [pick]
-        }
         // HARP: strings keep ringing under the next ones
         let off = s.mode == .harp ? time + s.gate * Arpeggiator.harpRingSteps * sps : time + s.gate * sps
-        for n in notes {
-            if sounding[Int(n.note)] {
-                send(0x80, n.note, 0, offset)
-                pendingOffs.removeAll { $0.note == n.note }
+        func play(_ note: UInt8, _ vel: UInt8) {
+            if sounding[Int(note)] {
+                send(0x80, note, 0, offset)
+                pendingOffs.removeAll { $0.note == note }
             }
-            send(0x90, n.note, UInt8(max(1, min(127, (Double(n.vel) * level).rounded()))), offset)
-            sounding[Int(n.note)] = true
-            pendingOffs.append((time: off, note: n.note))
+            send(0x90, note, UInt8(max(1, min(127, (Double(vel) * level).rounded()))), offset)
+            sounding[Int(note)] = true
+            pendingOffs.append((time: off, note: note))
         }
+        if s.mode == .chord {
+            for n in active { play(n.note, n.vel) }
+            chordStep = (time: time, off: off, level: level)
+            return
+        }
+        guard !seq.isEmpty else { return }
+        let i = seqIndex % seq.count
+        var pick = s.mode == .random ? seq[Int.random(in: 0..<seq.count)] : seq[i]
+        if s.mode == .harp {
+            // harp dynamics: swell on the way up, peak on the top string, fade on the way down
+            let n = seq.count, peak = max(1, (n + 2) / 2 - 1)
+            let x = i <= peak ? Double(i) / Double(peak) : Double(n - i) / Double(max(1, n - peak))
+            pick.vel = UInt8(max(1, min(127, (Double(pick.vel) * (0.55 + 0.45 * x)).rounded())))
+        }
+        seqIndex += 1
+        play(pick.note, pick.vel)
     }
 
-    private func sequence(_ active: [(note: UInt8, vel: UInt8)]) -> [(note: UInt8, vel: UInt8)] {
+    /// Called under the lock, off the render thread, whenever the held notes or the settings change.
+    private func rebuildSequence() {
+        seq = Arpeggiator.sequence(s.latch ? latched : held, mode: s.mode, octaves: s.octaves)
+    }
+
+    /// The notes an arpeggio mode plays in turn (CHORD plays the held notes together instead).
+    static func sequence(_ active: [(note: UInt8, vel: UInt8)], mode: Mode, octaves: Int) -> [(note: UInt8, vel: UInt8)] {
+        let s = (mode: mode, octaves: min(max(octaves, 1), 4))
+        if s.mode == .chord { return [] }
         if s.mode == .harp { return Arpeggiator.harpArpeggio(active, octaves: s.octaves) }
         var base = active
         if s.mode == .up || s.mode == .upDown || s.mode == .random { base.sort { $0.note < $1.note } }
@@ -489,38 +585,14 @@ final class Arpeggiator {
 
     private func flushOffs(before t: Double, start: Double, send: (UInt8, UInt8, UInt8, Int) -> Void) {
         guard !pendingOffs.isEmpty else { return }
-        var keep: [(time: Double, note: UInt8)] = []
-        for p in pendingOffs {
-            if p.time <= t {
-                send(0x80, p.note, 0, max(0, Int(p.time - start)))
-                sounding[Int(p.note)] = false
-            } else { keep.append(p) }
+        for p in pendingOffs where p.time <= t {
+            send(0x80, p.note, 0, max(0, Int(p.time - start)))
+            sounding[Int(p.note)] = false
         }
-        pendingOffs = keep
+        pendingOffs.removeAll { $0.time <= t }        // in place: no allocation
     }
 
-    /// Converts the clock ticks received so far into step times inside this buffer.
-    private func consumeTicks(hostTime: UInt64, start: Double, sampleRate: Double, rate: Rate,
-                              fire: (Double, Int) -> Void) {
-        if startPending { startPending = false; tickCount = -1; seqIndex = 0 }
-        let bufferHost = hostSeconds(hostTime)
-        for t in tickHostTimes {
-            tickCount += 1
-            let time = start + max(0, (hostSeconds(t) - bufferHost) * sampleRate)
-            if tickCount == 0 && gridLocked { gridOrigin = time }      // MIDI Start = downbeat for the drums too
-            guard tickCount % rate.ticks == 0 else { continue }
-            stepIndex = tickCount / rate.ticks
-            fire(time, stepIndex)
-            stepIndex += 1
-        }
-        tickHostTimes.removeAll(keepingCapacity: true)
-    }
-
-    private func clockActive(now: UInt64) -> Bool {
-        lastTickHost != 0 && hostSeconds(now) - hostSeconds(lastTickHost) < 0.3
-    }
-
-    private static let timebase: Double = {
+    static let timebase: Double = {
         var tb = mach_timebase_info_data_t()
         mach_timebase_info(&tb)
         return Double(tb.numer) / Double(tb.denom) / 1e9

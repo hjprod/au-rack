@@ -102,6 +102,9 @@ enum ArpMenus {
                 var n = s; n.bpm = b; apply(n)
             })
         }
+        m.addItem(.separator())
+        let arp = AudioRack.shared.arp
+        m.addItem(BlockMenuItem(L("Autostart (first note = beat 1)"), checked: arp.autostart) { arp.autostart.toggle() })
         return m
     }
 
