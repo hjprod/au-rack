@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds AU Rack and packages it as a drag-to-Applications disk image.
-# Usage: ./dist.sh   →  build/AURack-<version>.dmg
+# Usage: ./dist.sh   →  build/AU-Rack.dmg (no version in the name: the release link
+# releases/latest/download/AU-Rack.dmg then always gives the latest version)
 # The window layout is written by dmgbuild (installed automatically with pip, user scope).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -8,7 +9,7 @@ cd "$(dirname "$0")"
 bash ./build.sh
 
 VER="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)"
-DMG="build/AURack-$VER.dmg"
+DMG="build/AU-Rack.dmg"
 
 if ! python3 -c "import dmgbuild" 2>/dev/null; then
   echo "→ Installing dmgbuild (one time)…"
@@ -25,4 +26,4 @@ dmgbuild.build_dmg(sys.argv[1], "AU Rack",
                    defines={"app": "build/AU Rack.app",
                             "background": "Resources/dmg_background.png"})
 PY
-echo "✓ $DMG"
+echo "✓ $DMG (AU Rack $VER)"

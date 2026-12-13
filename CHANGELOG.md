@@ -1,50 +1,56 @@
 # Changelog
 
-## 1.3.0 — unreleased
-- **MAKE-UP advice.** A small indicator on the MAKE-UP knob's scale, in each theme's style (LED, jewel lamp, front-panel LED), shows the make-up that brings the instrument and its effects to −18 LUFS (EBU R128 loudness over the last minute of playing, pauses left out) — a console's line level, 0 VU = −18 dBFS — so every session comes out at the same loudness. Lit in the theme's accent colour while the knob is away from it, dimmed once it is there (beyond the knob's −12…+24 dB, it stays lit at the end stop and the tooltip gives the real need, to make up with the instrument's own volume); ⌥-click the knob to apply it; the tooltip gives the measured loudness.
-- The MIDI LED shows everything you play — sustain pedal, wheels, aftertouch and program changes included — and no longer blinks for what AU Rack sends on its own.
-- The status display no longer captures on a click (one meant to bring the window forward did): right-click it for the CAPTURE menu (Capture, what to keep). The menu item is now simply "Capture"; ⌘K and ⌃⌥⌘K unchanged.
-- Open, Save and folder dialogs are free windows (moved and resized at will) instead of sheets stuck to the rack window, which they covered whole.
-- **PANIC: Esc stops every note.** In the rack window or any plugin's window (the plugin still gets the key), or from the File and menu-bar menus: sustain released, All Sound Off and All Notes Off on the 16 channels, a note-off for every note on the channels played, the ARP's latched chord emptied, and the instrument and every effect reset (a voice stuck inside a plugin, delay repeats, reverb tails — settings untouched). The instrument then stays silent until you play a note: even a plugin's own arpeggiator in latch, which no host can stop, goes quiet (your next chord replaces its latched one). For the rare note a plugin leaves hanging. DRUMS, tempo and settings untouched.
-- **Closing a plugin's window hides it, as in Logic.** Its interface is created once and kept while the plugin is in the rack; it goes when the plugin is removed or replaced, or another session is opened. Built and torn down at every opening, some interfaces (Soundtoys EchoBoy…) ended up no longer following their own controls: the preset name changed, the knobs did not.
-- **Sessions bring the DRUMS back as saved.** No longer reopened muted: with AUTOSTART they wait for your first note, so nothing starts on its own.
-- **Fixed: engine restarts no longer break the groove.** Adding or removing an effect, or switching the output, restarts the audio engine, whose clock starts again from 0. The bar grid now carries on where it was: the DRUMS keep playing in time (they could fall silent), the ARP keeps its steps and releases its notes, and the beat position sent to the plugins goes on (their own arpeggiators and sequencers could freeze until the old position came back round).
-- Fixed: keys let go, the ARP's last notes finish their gate at the right sample; a note-off sent ahead could cut the same note played again right after.
-- Fixed: with 4 096-sample buffers at fast rates (1/32 at 300 BPM), the ARP could play a step just before beat 1 after an AUTOSTART.
-- CAPTURE keeps 131 072 MIDI events per stream (was 32 768): two minutes of a keyboard streaming aftertouch no longer lose the start of the window.
-- Stress tests added (`bash test.sh`): random playing and settings, engine restarts, three threads at once, ring overflows, hundreds of random MIDI files and captures read back.
-- CAPTURE menu: AUTOSTART is no longer in it (it belongs to the groove: DRUMS and ARP tempo menus); "Start on beat 1 of the bar" is now "Files Aligned to the Bar".
-- **DRUMS in time with the instrument's own arpeggiator or sequencer.** Switched on while something plays, the DRUMS join the running bar grid — the one the plugins already follow — instead of starting a new one (which left a plugin arpeggiator, an emulated Virus for instance, out of phase). And they are played late by the instrument's and effects' latency, so they come out with the instrument's sound instead of ahead of it (DSP emulations can lag tens of ms). CAPTURE lines the DRUMS stem up accordingly.
-- **Plugin windows show each plugin at its own size: AU Rack no longer zooms them.** Stretched from outside, many plugins (Arturia, Surge, some Waves…) missed clicks — buttons that didn't react — or stopped refreshing parts of their display. Like in Logic, a plugin that offers several sizes does it itself (its corner grip or its settings menu) and the window follows. When a plugin changes size (Arturia's effects drawer opening downwards…), its window is centred vertically again, so it never runs off the screen. The Plugin menu's zoom items are gone.
-- The AU Rack window always opens centred on screen, at the same size — a little larger than before (drag its edge to resize it for the session); when it grows or shrinks (an effect added or removed, ARP or DRUMS shown) or a session is opened, it is centred again.
-- Fixed: effects loaded with no instrument were not rendered; some (Soundtoys) then ignored their own controls and warned "Too many parameters in process".
-- Fixed: off 120 BPM (132 BPM, 126 BPM…), the DRUMS could skip a step every few bars — a step falling between two samples, right at a buffer boundary, was never played.
-- Plugins' own sequencers and synced effects: every plugin is told the transport started (only the first one was), and told again when AUTOSTART makes your first note beat 1, so they start over on it.
-- Notes sent to the instrument from the MIDI input, the computer keyboard and AU Rack itself go one at a time, never two calls into the plugin together.
-- Studio and Retro themes: every instrument or effect loaded gets its own screws, turned at random (they follow the effect when it is moved).
-- **The audio interface you play on is remembered.** The output last chosen on purpose (AU Rack's menu, or System Settings while the previous output was still connected) is taken again at launch and whenever it is plugged back in, instead of the Mac's speakers. Unplugging it is not a choice: the preference stays.
-- **AUTOSTART: your first note is beat 1.** (Beat 1 lands on the next audio cycle, ≈ 3 ms after the note, so the first kick, the arpeggio's first step and the plugins' own arpeggiators/sequencers always start together.) DRUMS switched on while the instrument is already sounding (its own arpeggiator in latch, for instance) start at once instead of waiting for a note. When nothing plays (no arpeggio, DRUMS off or muted, no key down for 2 bars), the next note or chord restarts the bar grid exactly where the instrument plays it: the arpeggio's first step, the first kick, the plugins' own sync (synced delays, sequencers) and CAPTURE's bar 1 all start on it, to the sample.
-  - The sustain pedal counts as playing: held, the notes still ring and the grid goes on; the 2 bars of silence count from when the pedal is let go.
-  - DRUMS switched on while nothing plays wait, silent, for that first note.
-  - CHORD mode: keys arriving up to 40 ms after a step join it — the first chord (on beat 1) plays whole, not its first key only.
-  - On by default; untick « Autostart » in the tempo menu (click a BPM display) to let the grid just run.
-- **CAPTURE: AU Rack always keeps the last 2 minutes.** Nothing to arm, nothing lights up. When an idea comes, click the message display in the bottom bar (or ⌘K, also in the menu-bar menu): the last 2 minutes become files in a folder of their own in `~/Music/AU Rack/Captures` (date · instrument · tempo), all on the same sample-exact window — drop them in any DAW and they line up. « Show Last Capture in Finder » (⇧⌘K) opens that folder with the files selected, ready to drag.
+## 1.3.0 — 2026-12-13
+Two new features, CAPTURE and AUTOSTART, and a long list of fixes to the timing between the drums, the arpeggiator and the plugins.
+
+### New
+- **CAPTURE: AU Rack always keeps the last 2 minutes.** Nothing to arm, nothing lights up. When an idea comes, press ⌘K (or ⌃⌥⌘K from any app, or right-click the message display in the bottom bar ▸ Capture): the last 2 minutes become files in a folder of their own in `~/Music/AU Rack/Captures` (date · instrument · tempo), all on the same sample-exact window — drop them in any DAW and they line up. « Show Last Capture in Finder » (⇧⌘K) opens that folder with the files selected, ready to drag.
   - **Instrument only**: the synth's raw output, before the effects, without the DRUMS.
   - **Instrument + effects**: after the effects chain and the make-up gain, without the DRUMS — the chain's latency compensated, so it lines up with the other stems.
   - **DRUMS**: the drums alone.
-  - **Main output**: instrument + effects + DRUMS, before MASTER and the limiter (effects latency compensated against the drums). Not written when the drums did not play: it would be the same file as Instrument + effects.
-  - **MIDI (after the ARP)**: what the instrument received — arpeggiator notes, CC, pitch bend. Not written when the ARP did not play: it would be the same as MIDI played.
+  - **Main output**: instrument + effects + DRUMS, before MASTER and the limiter. Not written when the drums did not play: it would be the same file as Instrument + effects.
+  - **MIDI (after the ARP)**: what the instrument received — arpeggiator notes, CC, pitch bend. Not written when the ARP did not play.
   - **MIDI (played, before the ARP)**: what you played on the keyboard.
   - **The last phrase only**: after a pause of more than 3 beats (instrument silent, no note played — the DRUMS do not count), the capture starts at the first note after it.
-  - **⌃⌥⌘K captures from any app** while AU Rack runs (rack window closed too); ⌘K works when AU Rack is in front. No Accessibility permission needed.
-  - Confirmation: a line in the message display, and the menu-bar icon turns into a check mark for 4 s (the only sign when the window is closed). No sound, no flash.
-  - ⌘K while a reverb or delay tail still rings: the capture waits for it to fade (at most 15 s) so the tail is whole — still the 2 minutes before ⌘K, plus the tail. Playing again meanwhile ends the wait, the capture stopping just before that note; ⌘K again captures at once.
-  - Silence = below −100 dBFS, or just above the instrument's own noise floor when it has one (amp hiss, hum of an emulation, raised by the make-up; a floor above −60 dBFS is music, not noise).
-  - Silence cut at both ends, to the sample: the files start at the first sound and end after the last one (reverb tails kept) — the same points for every track, so they stay aligned. Option (on by default): whole bars on the ARP / DRUMS grid, from beat 1 of the first bar to beat 1 after the last — drop the files at bar 1 in your DAW at the same tempo: on the grid, ready to loop.
-  - Effects latency: what the plugins report is compensated, and what they do not report is measured on the signal (cross-correlation, up to 50 ms) — the stems line up to the sample.
-  - The WAVs carry their tempo (acid chunk: tempo, 4/4, length in beats). The MIDI files carry the whole tempo map: a tempo changed while playing is in the file, and the notes stay where they were played. Tempo = the one played at, not the one showing at ⌘K.
-  - Right-click the display (or File ▸ Capture) to choose the tracks — the menu stays open while you tick them. Audio: 32-bit float WAV at the rack's rate (never clips). MIDI: type 0, 960 PPQ, the rack's tempo. Silent tracks are not written.
-- Code clean-up: the unused "next note brings back the groove muted by Space" path, unused arpeggiator and drawing helpers, and 22 interface strings no longer shown are gone.
+  - ⌃⌥⌘K works while AU Rack runs in the background (rack window closed too). No Accessibility permission needed.
+  - Confirmation: a line in the message display, and the menu-bar icon turns into a check mark for 4 s. No sound, no flash.
+  - ⌘K while a reverb or delay tail still rings: the capture waits for it to fade (at most 15 s) so the tail is whole. Playing again meanwhile ends the wait; ⌘K again captures at once.
+  - Silence cut at both ends, to the sample, the same points for every track. Option « Files Aligned to the Bar » (on by default): whole bars on the ARP / DRUMS grid, from beat 1 to beat 1 — drop the files at bar 1 in your DAW at the same tempo, ready to loop.
+  - Effects latency: what the plugins report is compensated, and what they do not report is measured on the signal (up to 50 ms). The DRUMS stem is lined up with the instrument's latency too.
+  - The WAVs carry their tempo (acid chunk). The MIDI files carry the whole tempo map, notes where they were played. Audio: 32-bit float WAV at the rack's rate (never clips). MIDI: type 0, 960 PPQ. Silent tracks are not written. Up to 131 072 MIDI events per stream.
+  - Right-click the message display for the CAPTURE menu: Capture, and the tracks to keep (the menu stays open while you tick them).
+- **AUTOSTART: your first note is beat 1.** When nothing plays (no arpeggio, DRUMS off or muted, no key down for 2 bars), the next note or chord restarts the bar grid exactly where you play it: the arpeggio's first step, the first kick, the plugins' own sync (arpeggiators, sequencers, synced delays) and CAPTURE's bar 1 all start together.
+  - The sustain pedal counts as playing: held, the grid goes on; the 2 bars of silence count from when it is let go.
+  - DRUMS switched on while nothing plays wait, silent, for that first note. Switched on while something plays (a plugin's own arpeggiator in latch…), they join the running grid at once.
+  - CHORD mode: keys arriving up to 40 ms after a step join it — the first chord plays whole.
+  - On by default; untick « Autostart » in the tempo menu (click a BPM display) to let the grid just run.
+- **MAKE-UP advice.** A small LED on the MAKE-UP knob's scale, in each theme's style, shows the make-up that brings the instrument and its effects to −18 LUFS (EBU R128 loudness over the last minute of playing, pauses left out, measured before the make-up, DRUMS not counted) — a console's line level, 0 VU = −18 dBFS — so every synth comes out at the same level. Lit while the knob is away from it, dimmed once it is there; ⌥-click the knob to apply it; the tooltip gives the measured loudness. Beyond the knob's −12…+24 dB, it stays lit at the end stop and the tooltip gives the real need, to make up with the instrument's own volume.
+- **PANIC: Esc stops every note.** In the rack window or any plugin's window (the plugin still gets the key), or from the File and menu-bar menus: sustain released, All Sound Off and All Notes Off on the 16 channels, a note-off for every note on the channels played, the ARP's latched chord emptied, the instrument and every effect reset (stuck voices, delay repeats, reverb tails — settings untouched). The instrument then stays silent until you play a note: even a plugin's own arpeggiator in latch, which no host can stop, goes quiet. DRUMS, tempo and settings untouched.
+
+### Changed
+- **DRUMS in time with the instrument.** They join the bar grid the plugins already follow instead of starting a new one (a plugin arpeggiator — an emulated Virus for instance — stayed out of phase), and they are played late by the instrument's and effects' latency, so they come out with the instrument's sound instead of ahead of it (DSP emulations can lag tens of ms).
+- **Plugin windows show each plugin at its own size: AU Rack no longer zooms them.** Stretched from outside, many plugins (Arturia, Surge, some Waves…) missed clicks or stopped refreshing parts of their display. Like in Logic, a plugin that offers several sizes resizes itself and the window follows, centred again vertically when it grows (Arturia's effects drawer…). The Plugin menu's zoom items are gone.
+- **Closing a plugin's window hides it, as in Logic.** Its interface is created once and kept while the plugin is in the rack. Built and torn down at every opening, some interfaces (Soundtoys EchoBoy…) ended up no longer following their own controls.
+- **Sessions bring the DRUMS back as saved** (no longer reopened muted): with AUTOSTART they wait for your first note.
+- **The audio interface you play on is remembered.** The output last chosen on purpose is taken again at launch and whenever it is plugged back in, instead of the Mac's speakers.
+- The AU Rack window always opens centred on screen, a little larger than before; it is centred again when it grows or shrinks (effect added or removed, ARP or DRUMS shown) or a session is opened.
+- Open, Save and folder dialogs are free windows instead of sheets covering the rack.
+- The MIDI LED shows everything you play — sustain pedal, wheels, aftertouch and program changes included — and no longer blinks for what AU Rack sends on its own.
+- Studio and Retro themes: every instrument or effect gets its own screws, turned at random.
+
+### Fixed
+- **Engine restarts no longer break the groove.** Adding or removing an effect, or switching the output, restarts the audio engine and its clock. The bar grid now carries on: the DRUMS keep playing in time (they could fall silent), the ARP keeps its steps, and the plugins' own arpeggiators and sequencers no longer freeze.
+- Off 120 BPM (132, 126…), the DRUMS could skip a step every few bars (a step falling right at a buffer boundary).
+- Effects loaded with no instrument were not rendered; some (Soundtoys) then ignored their own controls.
+- Every plugin is told the transport started (only the first one was), and told again when AUTOSTART makes your first note beat 1.
+- Keys let go, the ARP's last notes finish their gate at the right sample; a note-off sent ahead could cut the same note played again right after.
+- With 4 096-sample buffers at fast rates (1/32 at 300 BPM), the ARP could play a step just before beat 1 after an AUTOSTART.
+- Notes from the MIDI input, the computer keyboard and AU Rack itself reach the instrument one at a time, never two calls into the plugin together.
+
+### Under the hood
+- 130 tests (`bash test.sh`), stress tests included: random playing and settings, engine restarts, three threads at once, ring overflows, hundreds of random MIDI files and captures read back, loudness measurement, every interface string translated.
+- Code clean-up: unused paths, helpers and 22 interface strings no longer shown removed.
+- `dist.sh` names the disk image `AU-Rack.dmg`, so the download link `releases/latest/download/AU-Rack.dmg` always points to the latest version.
 
 ## 1.2.4 — 2026-12-10
 Under the hood only: no change in the interface or the sound.
