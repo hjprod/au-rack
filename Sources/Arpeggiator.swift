@@ -117,21 +117,32 @@ final class Arpeggiator {
         var muted: Bool? = nil
 
         /// Switching to a mode. Entering HARP sets its starting point: 1/16T (sextuplets), 4 octaves,
-        /// LATCH on — then everything can be changed as usual.
+        /// LATCH on — then everything can be changed as usual, but SWING, which stays at 0 (a harp
+        /// sweep keeps its strings even).
         mutating func select(_ m: Mode) {
             if m == .harp && mode != .harp {
-                beforeHarp = BeforeHarp(rate: rate, octaves: octaves, latch: latch)
-                rate = 4; octaves = 4; latch = true
-            } else if m != .harp && mode == .harp, let b = beforeHarp {
-                // leaving HARP: back to the settings the other modes had
-                rate = Arpeggiator.allowedRates(for: m).contains(b.rate) ? b.rate : 3
-                octaves = b.octaves; latch = b.latch
+                beforeHarp = BeforeHarp(rate: rate, octaves: octaves, latch: latch, swing: swing, gate: gate)
+                rate = 4; octaves = 4; latch = true; swing = 0
+                gate = harpRing ?? 0.5                     // RING: HARP's own, as it was last left
+            } else if m != .harp && mode == .harp {
+                harpRing = gate
+                if let b = beforeHarp {
+                    // leaving HARP: back to the settings the other modes had
+                    rate = Arpeggiator.allowedRates(for: m).contains(b.rate) ? b.rate : 3
+                    octaves = b.octaves; latch = b.latch; swing = b.swing ?? swing; gate = b.gate ?? 0.5
+                } else {
+                    gate = 0.5
+                }
                 beforeHarp = nil
             }
             mode = m
         }
-        /// RATE / OCT / LATCH as they were before entering HARP (restored on the way out).
-        struct BeforeHarp: Codable, Equatable { var rate: Int; var octaves: Int; var latch: Bool }
+        /// RING (the GATE knob in HARP): kept apart from the other modes' GATE.
+        var harpRing: Double? = nil
+        /// RATE / OCT / LATCH / SWING / GATE as they were before entering HARP (restored on the way out).
+        struct BeforeHarp: Codable, Equatable {
+            var rate: Int; var octaves: Int; var latch: Bool; var swing: Double? = nil; var gate: Double? = nil
+        }
         var beforeHarp: BeforeHarp? = nil
 
         /// Settings saved with an earlier pattern list: find the same pattern by name.
@@ -158,6 +169,33 @@ final class Arpeggiator {
     /// Notes to play in turn (arpeggio modes), rebuilt by `rebuildSequence()` whenever the held
     /// notes or the settings change — never on the render thread.
     private var seq: [(note: UInt8, vel: UInt8)] = []
+    /// HARP: the next chord, waiting for the harpist to come back down to the bass string. Swapped
+    /// with `seq` on the render thread (no allocation there: the old storage is freed off it later).
+    private var nextSeq: [(note: UInt8, vel: UInt8)] = []
+    private var nextPending = false
+    // HARP: a cycle (bass string → top → back) fills whole bars, starting on a downbeat
+    private var harpAnchor = 0.0                               // sample time of the current cycle's bass string
+    private var harpBPM = 0.0                                  // tempo harpAnchor refers to
+    private var harpPos = 0                                    // next string in the cycle
+    private var harpDelay = 0.0                                // that string's touch (samples late)
+    private var harpSwapAt: Double?                            // the beat a new chord comes in on
+    private var harpFingers = 0                                // strings since the hand took its position
+    private var harpDampMask: UInt16 = 0                       // pitch classes of the new chord
+    private var harpDampPending = false                        // damp the others on its first string
+    private var harpGatherUntil: Double?                       // first string: the chord's keys gathered
+    private var nextVersion = 0, harpSeenVersion = 0           // a key of the next chord came in
+    /// A chord's keys never land together: the harp waits this long after the first key before a
+    /// starting chord's first string, and a new chord comes in on a beat at least `harpGatherChange`
+    /// after its last key — never on a stray first key, never a note played then corrected.
+    static let harpGather = 0.04
+    static let harpGatherChange = 0.08
+    /// HARP sweeps 2 to 4 octaves (over one, it is no longer a harp gesture).
+    static let harpMinOctaves = 2
+    /// A concert harp (47 strings): C1 to G7.
+    static let harpLowest = 24, harpHighest = 103
+    /// The hands' split on the harp: the left hand plays below C4, the right hand from it.
+    static let harpHandSplit: UInt8 = 60
+    private var harpRand: UInt32 = 0x9E37_79B9                 // xorshift: no allocation, no system call
     // render-thread state
     private var running = false
     private var gridTime = 0.0, nextStep = 0.0
@@ -201,9 +239,9 @@ final class Arpeggiator {
                 let wasMuted = s.muted == true
                 if s.latch && !newValue.latch { latched = held }
                 s = newValue
-                s.octaves = min(max(s.octaves, 1), 4)
+                s.octaves = min(max(s.octaves, s.mode == .harp ? Arpeggiator.harpMinOctaves : 1), 4)
                 s.gate = min(max(s.gate, 0.05), 1)
-                s.swing = min(max(s.swing, 0), 1)
+                s.swing = s.mode == .harp ? 0 : min(max(s.swing, 0), 1)   // HARP: no swing
                 s.bpm = min(max(s.bpm, 30), 300)
                 if !Arpeggiator.allowedRates(for: s.mode).contains(s.rate) { s.rate = 3 }   // CHORD: back to 1/16
                 if wasOn && !s.enabled { latched = []; allOffPending = true }
@@ -254,7 +292,7 @@ final class Arpeggiator {
         }
     }
 
-    func reset() { withLock { held = []; latched = []; seq = []; allOffPending = true } }
+    func reset() { withLock { held = []; latched = []; seq = []; nextSeq = []; nextPending = false; allOffPending = true } }
 
     /// While the drums play, the arpeggiator starts on their bar grid (and re-aligns when they start).
     var isGridLocked: Bool { withLock { gridLocked } }
@@ -338,6 +376,9 @@ final class Arpeggiator {
         gridOrigin = gridOrigin.map { $0 + shift }
         gridTime += shift
         nextStep += shift
+        harpAnchor += shift
+        harpSwapAt = harpSwapAt.map { $0 + shift }
+        harpGatherUntil = harpGatherUntil.map { $0 + shift }
         restartedAt = restartedAt.map { $0 + shift }
         if let c = chordStep { chordStep = (time: c.time + shift, off: c.off + shift, level: c.level) }
         for i in pendingOffs.indices { pendingOffs[i].time += shift }
@@ -422,6 +463,12 @@ final class Arpeggiator {
             // (sent ahead, a note-off planned later could cut the same note played again meanwhile)
             flushOffs(before: end, start: start, send: send)
             running = false
+            return
+        }
+
+        if s.mode == .harp {
+            renderHarp(start: start, end: end, rateBeats: rate.beats, bpm: bpm, sampleRate: sampleRate, send: send)
+            flushOffs(before: end, start: start, send: send)
             return
         }
 
@@ -512,10 +559,9 @@ final class Arpeggiator {
         // Gate patterns shape the CHORD mode (trance gate); arpeggios play every step.
         let level = s.mode == .chord ? pattern.levels[index % 16] : 1
         if level <= 0 { return }
-        if s.muted == true { if s.mode != .chord { seqIndex += 1 }; return }   // bypassed: keep counting, play nothing
         let offset = max(0, Int(time - start))
-        // HARP: strings keep ringing under the next ones
-        let off = s.mode == .harp ? time + s.gate * Arpeggiator.harpRingSteps * sps : time + s.gate * sps
+        if s.muted == true { if s.mode != .chord { seqIndex += 1 }; return }   // bypassed: keep counting, play nothing
+        let off = time + s.gate * sps
         func play(_ note: UInt8, _ vel: UInt8) {
             if sounding[Int(note)] {
                 send(0x80, note, 0, offset)
@@ -532,20 +578,183 @@ final class Arpeggiator {
         }
         guard !seq.isEmpty else { return }
         let i = seqIndex % seq.count
-        var pick = s.mode == .random ? seq[Int.random(in: 0..<seq.count)] : seq[i]
-        if s.mode == .harp {
-            // harp dynamics: swell on the way up, peak on the top string, fade on the way down
-            let n = seq.count, peak = max(1, (n + 2) / 2 - 1)
-            let x = i <= peak ? Double(i) / Double(peak) : Double(n - i) / Double(max(1, n - peak))
-            pick.vel = UInt8(max(1, min(127, (Double(pick.vel) * (0.55 + 0.45 * x)).rounded())))
-        }
+        let pick = s.mode == .random ? seq[Int.random(in: 0..<seq.count)] : seq[i]
         seqIndex += 1
         play(pick.note, pick.vel)
     }
 
+    /// HARP, as a harpist plays it in an orchestra: one cycle (bass string, up to the top, back
+    /// down) fills whole bars — 1, 2 or 4, the nearest to what RATE and OCT would give — and starts
+    /// on a downbeat, the strings evenly spread across it. A new chord comes in on the next beat,
+    /// where the hand is, going on in the same direction; the strings of the old chord that are
+    /// not in the new one are damped then. Each string but the bass is touched a hair late (0–4 ms) and a hair softer or louder
+    /// (±5 %), like a finger; the bass string falls exactly on the downbeat.
+    private func renderHarp(start: Double, end: Double, rateBeats: Double, bpm: Double, sampleRate: Double,
+                            send: (UInt8, UInt8, UInt8, Int) -> Void) {
+        let beat = sampleRate * 60 / bpm
+        let cycle = Arpeggiator.harpCycleBeats(rateBeats: rateBeats, octaves: s.octaves) * beat
+        if gridLocked { anchorGrid(start: start, bpm: bpm, sampleRate: sampleRate) }
+        if running, harpBPM > 0, abs(harpBPM - bpm) > 1e-9 {
+            // tempo change: the cycle keeps its musical position
+            harpAnchor = start - (start - harpAnchor) / (sampleRate * 60 / harpBPM) * beat
+            harpSwapAt = nil                                           // counted again at the new tempo
+        }
+        harpBPM = bpm
+        if !running || realignPending {
+            running = true
+            realignPending = false
+            harpDelay = 0
+            harpSwapAt = nil
+            harpSeenVersion = nextVersion
+            if gridLocked, let o = gridOrigin {
+                // joining the drums' bars: the cycle in progress, from the string due now
+                harpAnchor = o + ((start - o) / cycle).rounded(.down) * cycle
+                let n = max(1, seq.count)
+                harpPos = Int(((start - harpAnchor) / (cycle / Double(n))).rounded(.up))
+                if harpPos >= n { harpAnchor += cycle; harpPos = 0 }
+            } else {
+                harpAnchor = max(restartedAt ?? start, start)          // a restart: on its beat 1
+                harpPos = 0
+            }
+            restartedAt = nil
+            // the first string waits for the chord's other keys (they join it until it sounds)
+            harpGatherUntil = max(harpAnchor, start) + Arpeggiator.harpGather * sampleRate
+        }
+        // a new chord comes in on the first beat at least 80 ms after its last key
+        if nextPending && (harpSwapAt == nil || harpSeenVersion != nextVersion) {
+            harpSeenVersion = nextVersion
+            let ready = start + Arpeggiator.harpGatherChange * sampleRate
+            harpSwapAt = harpAnchor + max(0, ((ready - harpAnchor) / beat - 1e-9).rounded(.up)) * beat
+        }
+        while true {
+            if !seq.isEmpty && harpPos >= seq.count { harpAnchor += cycle; harpPos = 0; harpDelay = 0 }
+            if nextPending, let at = harpSwapAt, at < end,
+               seq.isEmpty || at <= harpAnchor + Double(harpPos) * cycle / Double(seq.count) + harpDelay {
+                // As a harpist does: the hand changes chord on the beat, where it is, and carries on
+                // in the same direction on the new chord's strings (same place in the cycle, so the
+                // same register), keeping the even spread: the first new string is the one due at
+                // or after the beat. The old chord's strings that are not in the new one are damped
+                // as it sounds — no gap, no note played then corrected.
+                var pcs: UInt16 = 0
+                for n in nextSeq { pcs |= 1 << UInt16(n.note % 12) }
+                harpDampMask = pcs
+                harpDampPending = true
+                swap(&seq, &nextSeq)
+                nextPending = false
+                harpSwapAt = nil
+                // the cycle the beat falls in (the one just ended, when its last string has sounded)
+                let base = at < harpAnchor ? harpAnchor - cycle : harpAnchor
+                let count = max(1, seq.count)
+                let p = Int(((at - base) / (cycle / Double(count)) - 1e-9).rounded(.up))
+                if p >= count {
+                    harpAnchor = base + cycle; harpPos = 0             // the next cycle's bass string
+                } else {
+                    harpAnchor = base
+                    harpPos = max(0, p)
+                }
+                harpDelay = 0
+            }
+            guard !seq.isEmpty else { break }
+            let n = seq.count
+            let step = cycle / Double(n)
+            var t = harpAnchor + Double(harpPos) * step + harpDelay
+            if let g = harpGatherUntil { t = max(t, g) }
+            if t < start - step {                                      // a hiccup: carry on from now
+                harpAnchor += start - t
+                t = start
+            }
+            if t >= end { break }
+            flushOffs(before: t, start: start, send: send)
+            if s.muted != true {
+                let i = harpPos
+                var pick = seq[i]
+                // dynamics: swell on the way up, peak on the top string, fade on the way down
+                let peak = max(1, (n + 2) / 2 - 1)
+                let x = i <= peak ? Double(i) / Double(peak) : Double(n - i) / Double(max(1, n - peak))
+                let touch = i == 0 ? 1 : 0.95 + 0.1 * harpRandom()
+                // the keys' velocity only colours it (a harpist's sweep keeps an even level):
+                // 127 → 94, 40 → 68; a gentle swell of a quarter towards the top
+                let level = 80 + (Double(pick.vel) - 80) * 0.3
+                // the beat is felt: the string nearest each beat a little stronger, the downbeat more
+                let phase = Double(i) * step / beat
+                let nearBeat = abs(phase - phase.rounded()) * beat < step / 2
+                let accent = !nearBeat ? 1 : (Int(phase.rounded()) % 4 == 0 ? 1.12 : 1.08)
+                // a hand's first string (the thumb) a hair stronger
+                let thumb = harpFingers == 0 ? 1.04 : 1
+                pick.vel = UInt8(max(1, min(127, (level * (0.75 + 0.25 * x) * touch * accent * thumb).rounded())))
+                let offset = max(0, Int(t - start))
+                if harpDampPending {
+                    harpDampPending = false
+                    // the old chord's strings foreign to the new one, and its bass strings (the left
+                // hand damps the bass on a change of harmony, the new bass comes on the downbeat)
+                for m in 0..<128 where sounding[m] && (harpDampMask & (1 << UInt16(m % 12)) == 0
+                                                       || m < Int(Arpeggiator.harpHandSplit)) {
+                        send(0x80, UInt8(m), 0, offset)
+                        sounding[m] = false
+                        pendingOffs.removeAll { Int($0.note) == m }
+                    }
+                }
+                if sounding[Int(pick.note)] {
+                    send(0x80, pick.note, 0, offset)
+                    pendingOffs.removeAll { $0.note == pick.note }
+                }
+                send(0x90, pick.note, pick.vel, offset)
+                sounding[Int(pick.note)] = true
+                // strings keep ringing under the next ones (GATE 100 % = 8 steps of RATE around C4),
+                // longer in the bass, shorter in the treble, as on a harp: ×2 at C2, ×½ at C6
+                let register = min(2, max(0.5, pow(2, (60 - Double(pick.note)) / 24)))
+                pendingOffs.append((time: t + s.gate * Arpeggiator.harpRingSteps * rateBeats * beat * register, note: pick.note))
+            }
+            harpPos += 1
+            harpGatherUntil = nil
+            // two hands: the left hand below C4, the right hand from it. Each string but the bass a
+            // hair late (0–4 ms, a finger); a hand taking over 3 ms more, and a hand moving on after
+            // four strings (a harpist plays with four fingers) 2 ms more.
+            if harpPos < n {
+                let prev = seq[harpPos - 1].note, next = seq[harpPos].note
+                let handChange = (prev < Arpeggiator.harpHandSplit) != (next < Arpeggiator.harpHandSplit)
+                harpFingers = handChange ? 0 : (harpFingers + 1) % 4
+                let move = handChange ? 0.003 : (harpFingers == 0 ? 0.002 : 0)
+                harpDelay = (harpRandom() * 0.004 + move) * sampleRate
+            } else {
+                harpDelay = 0
+                harpFingers = 0
+            }
+            stepIndex = harpPos
+        }
+    }
+
+    /// Length of a HARP cycle in beats: 1, 2 or 4 bars, the nearest to a C major chord spread over
+    /// OCT octaves at RATE (so RATE still sets the pace; the strings then fill the bars evenly).
+    static func harpCycleBeats(rateBeats: Double, octaves: Int) -> Double {
+        let natural = Double(6 * min(max(octaves, 1), 4) + 2) * rateBeats
+        var best = 4.0
+        for b in [8.0, 16.0] where abs(Foundation.log(b / natural)) < abs(Foundation.log(best / natural)) { best = b }
+        return best
+    }
+
+    private func harpRandom() -> Double {
+        harpRand ^= harpRand << 13
+        harpRand ^= harpRand >> 17
+        harpRand ^= harpRand << 5
+        return Double(harpRand) / Double(UInt32.max)
+    }
+
     /// Called under the lock, off the render thread, whenever the held notes or the settings change.
     private func rebuildSequence() {
-        seq = Arpeggiator.sequence(s.latch ? latched : held, mode: s.mode, octaves: s.octaves)
+        let new = Arpeggiator.sequence(s.latch ? latched : held, mode: s.mode, octaves: s.octaves)
+        // HARP: a chord played while the arpeggio sweeps comes in on the next beat (render thread)
+        // instead of at once, in the middle of a string's step. Until the first string sounds,
+        // the keys of a starting chord (never quite together) join it at once.
+        if s.mode == .harp && running && harpGatherUntil == nil && !seq.isEmpty && !new.isEmpty {
+            nextSeq = new
+            nextPending = true
+            nextVersion &+= 1
+        } else {
+            seq = new
+            nextSeq = []
+            nextPending = false
+        }
     }
 
     /// The notes an arpeggio mode plays in turn (CHORD plays the held notes together instead).
@@ -570,10 +779,13 @@ final class Arpeggiator {
     /// above the lowest held note, then back down: C G | C E G | C E G | C… — only the notes you hold.
     static func harpArpeggio(_ active: [(note: UInt8, vel: UInt8)], octaves: Int) -> [(note: UInt8, vel: UInt8)] {
         guard let low = active.min(by: { $0.note < $1.note }) else { return [] }
-        let root = Int(low.note)
+        var root = Int(low.note)
         let pcs = Set(active.map { (Int($0.note) - root + 120) % 12 })
         let vel = UInt8(active.map { Int($0.vel) }.max() ?? 100)
-        let top = min(127, root + 12 * max(1, octaves))
+        // a concert harp's strings: C1 to G7 — a chord below is taken up an octave, strings above are left out
+        while root < harpLowest { root += 12 }
+        guard root <= harpHighest else { return [] }
+        let top = min(harpHighest, root + 12 * max(1, octaves))
         var notes = [root]
         if pcs.contains(7), root + 7 <= top { notes.append(root + 7) }   // open fifth in the bass
         if root + 12 <= top {

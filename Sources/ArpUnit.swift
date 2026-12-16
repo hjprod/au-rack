@@ -66,7 +66,9 @@ enum ArpMenus {
     static func octaves(_ s: S, _ apply: @escaping (S) -> Void) -> NSMenu {
         let m = menu()
         for o in 1...4 {
-            m.addItem(BlockMenuItem(o == 1 ? L("1 octave") : LF("%ld octaves", o), checked: s.octaves == o, enabled: s.mode != .chord) {
+            // HARP: 2 to 4 octaves (a harp sweep over a single octave makes no sense)
+            m.addItem(BlockMenuItem(o == 1 ? L("1 octave") : LF("%ld octaves", o), checked: s.octaves == o,
+                                    enabled: s.mode != .chord && !(s.mode == .harp && o < Arpeggiator.harpMinOctaves)) {
                 var n = s; n.octaves = o; apply(n)
             })
         }
@@ -127,8 +129,8 @@ enum ArpMenus {
         sub(L("Pattern"), s.mode == .chord ? pat.name : "—", pattern(s, apply), enabled: s.mode == .chord)
         sub(L("Rate"), Arpeggiator.rates[min(max(s.rate, 0), Arpeggiator.rates.count - 1)].label, rate(s, apply))
         sub(L("Octaves"), s.mode == .chord ? "—" : "\(s.octaves)", octaves(s, apply), enabled: s.mode != .chord)
-        sub(L("Gate"), "\(Int((s.gate * 100).rounded())) %", gate(s, apply))
-        sub(L("Swing"), "\(Int((s.swing * 100).rounded())) %", swing(s, apply))
+        sub(s.mode == .harp ? L("Ring") : L("Gate"), "\(Int((s.gate * 100).rounded())) %", gate(s, apply))
+        sub(L("Swing"), "\(Int((s.swing * 100).rounded())) %", swing(s, apply), enabled: s.mode != .harp)
         sub(L("Tempo"), tempo.external ? LF("%.0f BPM (MIDI clock)", tempo.bpm) : String(format: "%.0f BPM", s.bpm),
             ArpMenus.tempo(s, external: tempo.external, apply))
         m.addItem(BlockMenuItem(L("Latch"), checked: s.latch) { var n = s; n.latch.toggle(); apply(n) })
@@ -406,11 +408,13 @@ final class ArpUnitView: NSView {
         let order = Arpeggiator.Mode.displayOrder
         modeR.onStep = { [weak self] d in
             self?.edit {
+                // end stops: UP … CHORD (a long click stops at the end instead of going round)
                 let i = order.firstIndex(of: $0.mode) ?? 0
-                $0.select(order[(i + d + order.count) % order.count])
+                let j = min(max(i + d, 0), order.count - 1)
+                if j != i { $0.select(order[j]) }
             }
         }
-        modeR.onReset = { [weak self] in self?.edit { $0.mode = .up } }
+        modeR.onReset = { [weak self] in self?.edit { $0.select(.up) } }
         let pats = Arpeggiator.patterns.count
         patternD.onStep = { [weak self] d in self?.edit { $0.pattern = ($0.pattern + d + pats) % pats } }
         patternD.onReset = { [weak self] in self?.edit { $0.pattern = 0 } }
@@ -423,10 +427,17 @@ final class ArpUnitView: NSView {
         }
         rateR.onReset = { [weak self] in self?.edit { $0.rate = 3 } }
         rateR.toolTip = nil
-        octR.onStep = { [weak self] d in self?.edit { $0.octaves = ($0.octaves - 1 + d + 4) % 4 + 1 } }
-        octR.onReset = { [weak self] in self?.edit { $0.octaves = 1 } }
-        // GATE clicks on 25 / 50 / 75 / 90 / 100 % of the step
-        gateK.snap = { v in
+        octR.onStep = { [weak self] d in
+            self?.edit {
+                let lo = $0.mode == .harp ? Arpeggiator.harpMinOctaves : 1       // HARP: 2…4
+                let span = 4 - lo + 1
+                $0.octaves = ($0.octaves - lo + d + span) % span + lo
+            }
+        }
+        octR.onReset = { [weak self] in self?.edit { $0.octaves = $0.mode == .harp ? 4 : 1 } }
+        // GATE clicks on 25 / 50 / 75 / 90 / 100 % of the step; RING (HARP) turns smoothly
+        gateK.snap = { [weak self] v in
+            if self?.settings.mode == .harp { return v }
             let g = 0.05 + 0.95 * Double(v)
             let best = Arpeggiator.gatePresets.min { abs($0 - g) < abs($1 - g) } ?? 0.5
             return CGFloat((best - 0.05) / 0.95)
@@ -477,8 +488,13 @@ final class ArpUnitView: NSView {
         octR.toolTip = settings.mode == .chord ? L("Octaves are not used in CHORD mode") : nil
         gateK.value = CGFloat((settings.gate - 0.05) / 0.95)
         swingK.value = CGFloat(settings.swing)
-        gateK.toolTip = "Gate " + Arpeggiator.gateDescription(settings.gate, rate: settings.rate, bpm: settings.bpm, mode: settings.mode)
-        swingK.toolTip = LF("Swing %ld %%", Int((settings.swing * 100).rounded()))
+        // HARP: GATE is how long the strings ring (RING); SWING stays at 0, dimmed
+        let harp = settings.mode == .harp
+        if gateK.label != (harp ? "RING" : "GATE") { gateK.label = harp ? "RING" : "GATE"; gateK.needsDisplay = true }
+        gateK.toolTip = (harp ? "Ring " : "Gate ") + Arpeggiator.gateDescription(settings.gate, rate: settings.rate, bpm: settings.bpm, mode: settings.mode)
+        swingK.alphaValue = harp ? 0.35 : 1
+        swingK.toolTip = harp ? L("No swing in HARP mode: a harp sweep keeps its strings even")
+                              : LF("Swing %ld %%", Int((settings.swing * 100).rounded()))
         latchB.primary = settings.latch
         latchLED.isOn = settings.latch
         power.isOn = settings.muted != true

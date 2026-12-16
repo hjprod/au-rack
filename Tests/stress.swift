@@ -206,8 +206,8 @@ func stressArpFuzz() {
     check(notesPlayed > 1_000, "8 random sessions, 40 000 actions: the arpeggiator played (\(notesPlayed) notes, \(restarts) engine restarts)")
     check(badOffset == 0, "every message inside its buffer (\(badOffset) outside)")
     check(badBytes == 0, "every MIDI byte valid (\(badBytes) invalid)")
-    // the longest note there can be: HARP rings 8 steps of 1/4 at 30 BPM = 16 s
-    check(maxHeld <= 16.2, String(format: "no note held longer than the longest possible one (%.2f s ≤ 16 s), engine restarts included", maxHeld))
+    // the longest note there can be: a HARP bass string rings 2 × 8 steps of 1/4 at 30 BPM = 32 s
+    check(maxHeld <= 32.2, String(format: "no note held longer than the longest possible one (%.2f s ≤ 32 s), engine restarts included", maxHeld))
     check(stuck == 0, "ARP switched off: no note left hanging (\(stuck))")
 }
 

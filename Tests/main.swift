@@ -34,14 +34,28 @@ check(harp == [48, 55, 60, 64, 67, 72, 76, 79, 84, 79, 76, 72, 67, 64, 60, 55],
       "C major, 3 octaves: open fifth in the bass, chord tones up, then back down")
 check(notes(Arpeggiator.harpArpeggio([(48, 100), (52, 100)], octaves: 1)) == [48, 60], "C + E, 1 octave: root and octave (chord tones start from the octave)")
 check(Arpeggiator.harpArpeggio([], octaves: 3).isEmpty, "no notes held: nothing")
+let highHarp = notes(Arpeggiator.harpArpeggio([(96, 100), (100, 100), (103, 100)], octaves: 4))
+check(highHarp.allSatisfy { $0 <= 103 } && highHarp.first == 96, "a concert harp's range: no string above G7 (\(highHarp))")
+check(notes(Arpeggiator.harpArpeggio([(12, 100), (16, 100)], octaves: 1)).first == 24, "a chord below C1 is taken up an octave")
 
 section("Settings")
 var st = Arpeggiator.Settings()
-st.rate = 1; st.octaves = 2; st.latch = false
+st.rate = 1; st.octaves = 2; st.latch = false; st.swing = 0.5; st.gate = 0.9
 st.select(.harp)
-check(st.mode == .harp && st.rate == 4 && st.octaves == 4 && st.latch, "entering HARP: 1/16T, 4 octaves, LATCH")
+check(st.mode == .harp && st.rate == 4 && st.octaves == 4 && st.latch && st.swing == 0 && st.gate == 0.5,
+      "entering HARP: 1/16T, 4 octaves, LATCH, no swing, RING at its default")
+st.gate = 0.8                                                       // RING turned
 st.select(.up)
-check(st.mode == .up && st.rate == 1 && st.octaves == 2 && !st.latch, "leaving HARP: previous RATE / OCT / LATCH back")
+check(st.mode == .up && st.rate == 1 && st.octaves == 2 && !st.latch && st.swing == 0.5 && st.gate == 0.9,
+      "leaving HARP: previous RATE / OCT / LATCH / SWING / GATE back")
+st.select(.harp)
+check(st.gate == 0.8, "back in HARP: RING as it was left")
+do {
+    let a1 = Arpeggiator()
+    var s1 = a1.settings; s1.enabled = true; s1.select(.harp); s1.octaves = 1; a1.settings = s1
+    check(a1.settings.octaves == 2, "HARP: 2 octaves at least (1 asked, got \(a1.settings.octaves))")
+}
+st.select(.up)
 var st2 = Arpeggiator.Settings(); st2.rate = 0
 st2.select(.harp); st2.select(.chord)
 check(st2.rate == 3, "leaving HARP for CHORD with a rate CHORD refuses: back to 1/16")
@@ -72,6 +86,66 @@ check(ons.count == 8, "8 steps in one second (got \(ons.count))")
 check(Array(ons.map { $0.note }.prefix(6)) == [60, 64, 67, 60, 64, 67], "notes in UP order")
 check(ons.enumerated().allSatisfy { $0.element.time == $0.offset * 6000 }, "each step exactly 6000 samples apart")
 check(offs >= 7, "each note released (gate 50 %)")
+
+section("HARP: a new chord on the next beat, as a harpist plays it")
+do {
+    let h = Arpeggiator()
+    var hs = h.settings; hs.enabled = true; hs.select(.harp); hs.rate = 3; hs.bpm = 120; hs.octaves = 2; hs.gate = 1
+    h.settings = hs
+    for n: UInt8 in [48, 52, 55] { _ = h.noteIn(0x90, n, 100) }           // C major, latched
+    // C: 48 55 60 64 67 72 | 67 64 60 55 → 10 strings over one bar (96 000 samples at 120 BPM)
+    var played: [(note: Int, time: Int)] = []
+    var damped: [(note: Int, time: Int)] = []
+    var hT = 0, changed = false
+    while hT < 48_000 * 3 {
+        if !changed && hT >= 18_000 {                                  // between beats 1 and 2: F major
+            changed = true
+            for n: UInt8 in [48, 52, 55] { _ = h.noteIn(0x80, n, 0) }     // C let go (still latched)
+            for n: UInt8 in [53, 57, 60] { _ = h.noteIn(0x90, n, 100) }
+        }
+        h.render(sampleTime: Double(hT), hostTime: mach_absolute_time(), frames: 512, sampleRate: 48_000) { st, d1, d2, off in
+            if st & 0xF0 == 0x90 && d2 > 0 { played.append((Int(d1), hT + off)) }
+            else if st & 0xF0 == 0x80 { damped.append((Int(d1), hT + off)) }
+        }
+        hT += 512
+    }
+    let fOnly: Set<Int> = [53, 57, 65, 69, 77]                         // strings of F, not of C
+    let first = played.firstIndex { fOnly.contains($0.note) }
+    check(played.prefix(3).map { $0.note } == [48, 55, 60], "before the beat, the old chord goes on")
+    if let f = first {
+        check(played[f].time == 28_800, "the new chord comes in after the next beat (beat 2), on the string due there in the even spread (sample \(played[f].time))")
+        check(played[f].note > 60, "it carries on upward from where the hand was (\(played[f].note) after 60)")
+        let cut = damped.filter { $0.time == played[f].time }.map { $0.note }
+        check(cut.contains(55) && cut.contains(48) && !cut.contains(60),
+              "on the change, G and the old bass (C2) are damped, C4 (common to both chords) rings on (cut: \(cut))")
+        check(played.contains { $0.note == 53 && $0.time == 96_000 }, "the cycle stays on the bar: F's bass string on the downbeat of bar 2")
+        let after = played.filter { $0.time >= played[f].time - 9_600 && $0.time <= 96_000 }.map { $0.time }
+        let gaps = zip(after, after.dropFirst()).map { $1 - $0 }
+        check(!gaps.isEmpty && gaps.allSatisfy { abs($0 - 9600) <= 340 }, "no hitch at the change: strings evenly spread across it, each touched at most 7 ms late (finger, hand) (\(gaps.min() ?? 0)…\(gaps.max() ?? 0))")
+    } else {
+        check(false, "the new chord is played")
+    }
+}
+
+do {
+    // a chord's keys never land together: the first cycle must not crawl on the first key alone
+    let h = Arpeggiator()
+    var hs = h.settings; hs.enabled = true; hs.select(.harp); hs.rate = 3; hs.bpm = 120; hs.octaves = 2; hs.gate = 1
+    h.settings = hs
+    var played: [Int] = []
+    var firstNote = -1
+    var hT = 0
+    let keys: [(at: Int, note: UInt8)] = [(0, 52), (512, 48), (1024, 55)]     // E, then C, then G, ~10 ms apart
+    while hT < 96_000 {
+        for k in keys where k.at == hT { _ = h.noteIn(0x90, k.note, 100) }
+        h.render(sampleTime: Double(hT), hostTime: mach_absolute_time(), frames: 512, sampleRate: 48_000) { st, d1, d2, off in
+            if st & 0xF0 == 0x90 && d2 > 0 { played.append(hT + off); if firstNote < 0 { firstNote = Int(d1) } }
+        }
+        hT += 512
+    }
+    check(played.count >= 9, "keys landing a few ms apart join the first cycle: full speed from the start (\(played.count) strings in the first bar)")
+    check(firstNote == 48, "the first string is the chord's bass (C), not the first key pressed (E): got \(firstNote)")
+}
 
 section("Capture (2-minute rings, MIDI, SMF)")
 func captureTests() {
