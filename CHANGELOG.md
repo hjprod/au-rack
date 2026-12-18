@@ -1,20 +1,19 @@
 # Changelog
 
-## Unreleased
+## 1.3.1 — 2026-12-16
+HARP, played like a harpist in an orchestra.
+
 ### Changed
 - **HARP plays like a harpist in an orchestra.**
-  - A cycle (bass string, up to the top, back down) now fills whole bars — 1, 2 or 4, the nearest to what RATE and OCT give — and starts on a downbeat, its strings evenly spread across it. RATE sets the pace, the chord sets how many strings share the bar.
-  - A chord played while the arpeggio sweeps comes in on the next beat, as a harpist's hand does: where it is, carrying on in the same direction on the new chord's strings, without breaking the even spread (its first string is the one due at or after the beat). At that moment the strings of the old chord that are not in the new one are damped (étouffé), and so are its bass strings below C4 (the left hand damps the bass on a change of harmony); the treble notes common to both chords ring on.
-  - The keys of a chord never land together: the harp waits 40 ms after a starting chord's first key before its first string (always the chord's bass, whatever key came first), and a new chord comes in on the first beat at least 80 ms after its last key — never on a stray first key.
-  - The keys' velocity only colours the level (127 → 94, 40 → 68): a harpist's sweep keeps an even level, with a gentle swell towards the top.
-  - The beat is felt: the string nearest each beat sounds a little stronger (+8 %, +12 % on the downbeat).
-  - Strings ring as on a harp: longer in the bass, shorter in the treble (GATE sets the middle: ×2 at C2, ×½ at C6).
-  - Two hands of four fingers: the left hand below C4, the right hand from it; a hand taking over comes in 3 ms later, a hand moving on after four strings 2 ms later, and each hand's first string is a hair stronger.
-  - OCT goes from 2 to 4 in HARP (a sweep over one octave is no longer a harp gesture).
-  - A concert harp's range, C1 to G7: a chord below is taken up an octave, strings above G7 are left out.
-  - In HARP the GATE knob reads RING (how long the strings ring), turning smoothly (no detents), and SWING stays at 0, dimmed (a harp sweep keeps its strings even). RING is kept apart from the other modes' GATE: leaving HARP brings back the GATE and swing you had, coming back brings back the RING you left.
+  - **The cycle fills the bar.** A cycle (bass string, up to the top, back down) fills 1, 2 or 4 bars — the nearest to what RATE and OCT give — and starts on a downbeat, its strings evenly spread across it. RATE sets the pace; the chord sets how many strings share the bar.
+  - **Chord changes as a harpist's hand.** A chord played while the arpeggio sweeps comes in on the next beat, where the hand is, carrying on in the same direction on the new chord's strings without breaking the even spread. The old chord's strings that are not in the new one are damped (étouffé), and so are its bass strings below C4 (the left hand damps the bass on a change of harmony); the treble notes common to both chords ring on.
+  - **Chords gathered.** A chord's keys never land together: the first string waits 40 ms after a starting chord's first key (it is always the chord's bass, whatever key came first), and a new chord comes in on the first beat at least 80 ms after its last key — never on a stray key.
+  - **Touch.** The keys' velocity only colours the level (127 → 94, 40 → 68), with a gentle swell towards the top; the string nearest each beat is a little stronger (+8 %, +12 % on the downbeat). Two hands of four fingers: the left hand below C4, the right hand from it; each string but the bass a hair late (0–4 ms) and a hair softer or louder (±5 %), a hand taking over 3 ms later, a hand moving on after four strings 2 ms later. The bass string falls exactly on the downbeat.
+  - **Strings ring as on a harp**: longer in the bass, shorter in the treble (×2 at C2, ×½ at C6).
+  - **A concert harp's range**, C1 to G7: a chord below is taken up an octave, strings above G7 are left out. OCT goes from 2 to 4.
+  - **RING.** In HARP the GATE knob reads RING (how long the strings ring) and turns smoothly; SWING stays at 0, dimmed. RING is kept apart from the other modes' GATE: leaving HARP brings back the GATE and SWING you had, coming back brings back the RING you left.
 - MODE: the long click stops at UP and CHORD instead of going round; double-click (back to UP) leaves HARP properly.
-  - Each string but the bass is touched a hair late (0–4 ms) and a hair softer or louder (±5 %), like a finger; the bass string falls exactly on the downbeat.
+- 142 tests.
 
 ## 1.3.0 — 2026-12-13
 Two new features, CAPTURE and AUTOSTART, and a long list of fixes to the timing between the drums, the arpeggiator and the plugins.
