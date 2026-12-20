@@ -1314,10 +1314,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // second press: bring back what the first press muted (if nothing was touched meanwhile)
         if let m = spaceMuted, !(m.arp && arpPlaying), !(m.drums && drumsPlaying), m.arp || m.drums {
             spaceMuted = nil
-            rack.disarmGroove()
-            if m.arp && a.enabled { a.muted = nil; applyArp(a, quiet: true) }
-            if m.drums && d.enabled { d.muted = nil; applyDrums(d) }
-            setStatus(L("Groove back"))
+            bringBack(arp: m.arp && a.enabled, drums: m.drums && d.enabled, a, d)
             return
         }
         if arpPlaying || drumsPlaying {
@@ -1328,11 +1325,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             // everything was muted by hand: Space brings back whatever is switched on
             spaceMuted = nil
-            rack.disarmGroove()
-            if a.enabled { a.muted = nil; applyArp(a, quiet: true) }
-            if d.enabled { d.muted = nil; applyDrums(d) }
-            setStatus(L("Groove back"))
+            bringBack(arp: a.enabled, drums: d.enabled, a, d)
         }
+    }
+
+    /// Space, second press: with AUTOSTART, the groove starts again from scratch — the latched
+    /// chord is let go and the next chord is beat 1 for the ARP and the DRUMS. AUTOSTART off (or
+    /// keys held): everything comes back at once on the running grid, latched chord included.
+    private func bringBack(arp: Bool, drums: Bool, _ a: Arpeggiator.Settings, _ d: DrumMachine.Settings) {
+        var a = a, d = d
+        let waits = rack.resumeGroove()           // before unmuting: no step of the old chord slips out
+        if arp { a.muted = nil; applyArp(a, quiet: true) }
+        if drums { d.muted = nil; applyDrums(d) }
+        setStatus(waits ? L("Waiting for your next chord") : L("Groove back"))
     }
 
     private func syncArpUI() {

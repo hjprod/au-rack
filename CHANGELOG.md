@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.2 — 2026-12-20
+- **Space starts the groove again on your next chord.** With AUTOSTART on, the second press of Space no longer brings the groove back in the middle of a bar that kept running in silence: the latched chord is let go, and the next chord you play is beat 1 for the arpeggio and the DRUMS. The bottom display says so. Keys still held when you press Space play at once on the running grid; with AUTOSTART off, everything comes back at once as before, latched chord included.
+
 ## 1.3.1 — 2026-12-16
 HARP, played like a harpist in an orchestra.
 

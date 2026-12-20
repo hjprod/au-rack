@@ -746,6 +746,10 @@ final class AudioRack {
     /// Space bar brings the groove back by hand: no more waiting for a note (AUTOSTART).
     func disarmGroove() { arp.disarmGroove() }
 
+    /// Groove brought back by Space: with AUTOSTART, it waits for the next chord (beat 1).
+    @discardableResult
+    func resumeGroove() -> Bool { arp.resumeGroove() }
+
     /// Drum module settings from the UI.
     func setDrums(_ settings: DrumMachine.Settings) {
         drums.settings = settings

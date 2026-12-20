@@ -409,13 +409,32 @@ do {
     reopened.armIfQuiet()
     check(reopened.gridForDrums(start: 512, frames: 512, hostTime: 0, sampleRate: 48_000)?.waiting == true,
           "session opened with DRUMS on: they wait for the first note (AUTOSTART)")
-    // DRUMS waiting for a note, groove brought back by hand (Space): they start at once
+    // Space, second press (AUTOSTART): the groove waits for the next chord, which is beat 1
     let byHand = Arpeggiator()
-    byHand.setDrumsAudible(true)
-    byHand.setGridLocked(true)
-    byHand.disarmGroove()
-    check(byHand.gridForDrums(start: 1000, frames: 512, hostTime: 0, sampleRate: 48_000)?.waiting == false,
-          "DRUMS waiting, Space: they start at once")
+    var bh = byHand.settings; bh.enabled = true; bh.latch = true; bh.mode = .up; bh.bpm = 120
+    byHand.settings = bh
+    _ = byHand.noteIn(0x90, 60, 100); _ = byHand.noteIn(0x80, 60, 0)      // a latched chord
+    byHand.setDrumsAudible(true); byHand.setGridLocked(true); byHand.disarmGroove()
+    _ = byHand.gridForDrums(start: 1000, frames: 512, hostTime: 0, sampleRate: 48_000)
+    check(byHand.resumeGroove(), "Space, keys released: the groove waits")
+    check(byHand.gridForDrums(start: 1512, frames: 512, hostTime: 0, sampleRate: 48_000)?.waiting == true,
+          "Space: DRUMS silent until the next chord")
+    var spaceNotes = 0
+    byHand.render(sampleTime: 2024, hostTime: mach_absolute_time(), frames: 48_000, sampleRate: 48_000) { st, _, d2, _ in
+        if st & 0xF0 == 0x90 && d2 > 0 { spaceNotes += 1 }
+    }
+    check(spaceNotes == 0, "Space: the latched chord is let go (no arpeggio until the next chord)")
+    check(byHand.played(0x90, 62, 100, hostTime: mach_absolute_time()), "Space then the next chord: beat 1")
+    // keys still held when Space is pressed: they play at once, on the running grid
+    let keyDown = Arpeggiator()
+    keyDown.setDrumsAudible(true); keyDown.setGridLocked(true); keyDown.disarmGroove()
+    keyDown.played(0x90, 60, 100, hostTime: mach_absolute_time())
+    check(!keyDown.resumeGroove(), "Space with a key held: back at once")
+    // AUTOSTART off: back at once, latched chord included
+    let noAuto = Arpeggiator()
+    noAuto.autostart = false
+    check(!noAuto.resumeGroove(), "Space, AUTOSTART off: back at once")
+    noAuto.autostart = true
     // nothing playing for 2 bars (no DRUMS, no arpeggio, no key down): the next note is beat 1 again
     let solo = Arpeggiator()
     var so = solo.settings; so.bpm = 120; solo.settings = so

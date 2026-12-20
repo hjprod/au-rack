@@ -334,9 +334,26 @@ final class Arpeggiator {
     /// Groove brought back by hand (Space): no more waiting for a note.
     func disarmGroove() { withLock { armed = false } }
 
-    /// Every note played (MIDI input, computer keyboard), before `noteIn`. When the grid is waiting —
-    /// or nothing has played for 2 bars (no DRUMS, no arpeggio, no key down) — this note becomes
-    /// beat 1 (see `consumeRestart`). Returns true when the grid restarts on this note.
+    /// Groove brought back by Space (AUTOSTART on): it starts again from scratch — the latched
+    /// chord is let go, and the next chord you play is beat 1 for the arpeggio and the DRUMS.
+    /// Keys still held when Space is pressed: they play at once, on the running grid.
+    /// Returns true when the groove waits for that chord.
+    @discardableResult
+    func resumeGroove() -> Bool {
+        withLock {
+            guard autostartOn else { armed = false; return false }
+            if held.isEmpty && playedDown.isEmpty {
+                latched = []
+                rebuildSequence()
+                allOffPending = true
+                armed = true
+            } else {
+                armed = false
+            }
+            return armed
+        }
+    }
+
     @discardableResult
     func played(_ status: UInt8, _ d1: UInt8, _ d2: UInt8, hostTime: UInt64) -> Bool {
         let kind = status & 0xF0
